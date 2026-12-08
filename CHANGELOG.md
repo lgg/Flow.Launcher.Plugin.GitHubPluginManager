@@ -9,6 +9,7 @@
 - Decode bounded portable raster icons using StbImageSharp in addition to structural validation.
 - Reserve Flow's per-user startup mutex during offline settings apply/rollback, retaining process checks and recovery journals.
 - Add regression coverage for clean and partial host failures, unexpected files, invalidated review results, decode failure and startup reservation.
+- Separate recovery, profile planning, application and offline restore into focused manager components.
 
 ## 1.5.4
 
