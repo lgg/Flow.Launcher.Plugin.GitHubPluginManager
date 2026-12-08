@@ -363,8 +363,7 @@ public partial class ProfilesPanel : UserControl
             document.AppendLine();
         }
         var viewer=new Window{Title="Review portable profile export",Width=850,Height=640,MinWidth=480,MinHeight=300,
-            Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false,
-            Background=System.Windows.Media.Brushes.Transparent};
+            Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         viewer.SetResourceReference(Control.BackgroundProperty,"Color01B");
         viewer.SetResourceReference(Control.ForegroundProperty,"Color05B");
         var layout=new DockPanel{Margin=new Thickness(16)};
@@ -373,11 +372,18 @@ public partial class ProfilesPanel : UserControl
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
         var cancel=new Button{Content="Cancel",IsCancel=true,Padding=new Thickness(16,7,16,7),Margin=new Thickness(0,0,8,0)};
         var save=new Button{Content="Continue to save",IsDefault=true,Padding=new Thickness(16,7,16,7)};
+        foreach(var button in new[]{cancel,save})
+        {
+            button.SetResourceReference(Control.BackgroundProperty,"Color02B");
+            button.SetResourceReference(Control.ForegroundProperty,"Color05B");
+            button.SetResourceReference(Control.BorderBrushProperty,"Color14B");
+        }
         save.Click+=(_,_)=>viewer.DialogResult=true;
         actions.Children.Add(cancel);actions.Children.Add(save);DockPanel.SetDock(actions,Dock.Bottom);layout.Children.Add(actions);
         var report=new TextBox{Text=document.ToString(),IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto,FontFamily=new System.Windows.Media.FontFamily("Consolas")};
         report.SetResourceReference(Control.BackgroundProperty,"Color02B");report.SetResourceReference(Control.ForegroundProperty,"Color05B");
+        report.SetResourceReference(Control.BorderBrushProperty,"Color14B");report.SetResourceReference(TextBox.CaretBrushProperty,"Color05B");
         layout.Children.Add(report);viewer.Content=layout;
         return viewer.ShowDialog()==true;
     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.2
+
+- Use self-contained text-based profile tab templates instead of inherited host icon glyphs.
+- Show a resizable inline file list with individual export decisions, file sizes and exclusion reasons.
+- Separate selected/available counts from excluded entries and identify unscanned folders.
+- Review included and omitted plugins and settings before saving a profile.
+- Include the MIT license in published plugin packages.
+
 ## 1.5.1
 
 - Automatically discover eligible plugin settings from the host-provided directory, with Available, Included, None, Restricted and Unavailable states.

@@ -91,8 +91,8 @@ Move your plugin setup to another device, or keep a reusable configuration profi
 ### Export
 
 1. Run `ghpm export` to open **Profiles → Export**. The manager discovers settings from the installed plugins' actual settings directories.
-2. Select the plugins to export. Choose **Include all available settings** or **Choose settings files** to include individual files.
-3. Inspect the selected files, open their settings folders if needed, and save the profile as JSON (plugins and preferences) or ZIP (including selected settings).
+2. Select a plugin to inspect every discovered file or excluded folder in the details panel, including the reason it is excluded. Choose **Include all available settings** or **Choose / inspect files** to select individual files.
+3. Use **Review and save** to inspect exactly which plugins and settings files are included or omitted, then save JSON (plugins and preferences) or ZIP (including selected settings).
 
 | Settings status | Meaning |
 | --- | --- |
@@ -102,7 +102,7 @@ Move your plugin setup to another device, or keep a reusable configuration profi
 | Restricted | Files or the plugin source are excluded from migration. |
 | Unavailable | The plugin or settings directory is unavailable. |
 
-Known adapters for Runner Reborn, Window Manager and Web Search are recognized automatically when the selected files match their supported formats. Other eligible files use generic JSON migration. Settings remain opt-in; restricted files are not included.
+The export table shows selected files out of the eligible total and a separate excluded-entry count. An excluded folder counts as one entry; its contents are not scanned. Known adapters for Runner Reborn, Window Manager and Web Search are recognized automatically when the selected files match their supported formats. Other eligible files use generic JSON migration. Settings remain opt-in; restricted files are not included.
 
 ### Restore and compare
 
