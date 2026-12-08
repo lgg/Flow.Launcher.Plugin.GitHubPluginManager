@@ -13,6 +13,13 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     private string? startupError;
     private sealed record ReviewKey(string Command, Source? Source, long Credentials);
     private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
+    public Main() { }
+    internal Main(PluginInitContext ctx,Manager testManager)
+    {
+        context = ctx;
+        manager = testManager;
+    }
+
     public Task InitAsync(PluginInitContext ctx)
     {
         context = ctx;
@@ -73,7 +80,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                 case "import":
                     if (arg.Equals("all",StringComparison.OrdinalIgnoreCase))
                         return [Run("Import all verified GitHub candidates", "Review sources and confirm. Checks package IDs without installing files.", manager.ImportAll)];
-                    if (arg.Length == 0) return await InventoryResults(keyword,"untracked","",token);
+                    if (arg.Length == 0) return await Task.Run(() => InventoryResults(keyword,"untracked","",token),token);
                     var importRepo = Repositories.Parse(arg);
                     return Review(keyword,"import " + importRepo,manager.Store.Find(importRepo),
                         ct => ImportResults(keyword,importRepo,ct));
@@ -98,7 +105,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                 case "replace":
                     if (command == "update" && arg.Equals("all", StringComparison.OrdinalIgnoreCase))
                         return [Run("Update all eligible tracked plugins", "Uses one unambiguous ZIP per newer release; skips unbound, ambiguous and pending sources. Review each source first.", manager.UpdateAll)];
-                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
                     var sourceRepo = Repositories.Parse(arg);
                     var source = manager.Store.Find(sourceRepo);
                     if (source == null)
@@ -117,7 +124,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                 case "recover":
                 case "cancel":
                 case "releases":
-                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
                     var target = manager.Require(Repositories.Parse(arg));
                     return command switch
                     {
@@ -133,7 +140,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                         _ => [Open("Open GitHub releases", target.Repo, "https://github.com/" + target.Repo + "/releases")]
                     };
                 case "prerelease":
-                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
                     var prereleaseSource = manager.Require(Repositories.Parse(arg));
                     tail = tail.ToLowerInvariant();
                     if (tail is not ("on" or "off"))
@@ -141,14 +148,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                                 Navigate(keyword, "Stable releases only", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " off")];
                     return [Run("Set prerelease " + tail, prereleaseSource.Repo, () => manager.Configure(prereleaseSource.Repo, prerelease: tail == "on"))];
                 case "version":
-                    if (arg.Length == 0) return SourcePicker(keyword,command);
+                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
                     var versionSource=manager.Require(Repositories.Parse(arg));
                     if(tail.Length==0)return [Info("Release policy for "+versionSource.Repo,"Current: "+(versionSource.ReleaseTag??"latest")+" · ghpm version owner/repo latest or TAG")];
                     string? releaseTag=tail.Equals("latest",StringComparison.OrdinalIgnoreCase)?null:tail;
                     if(!Releases.ValidTag(releaseTag))throw new FormatException("Invalid release tag.");
                     return [Run("Save release policy",releaseTag??"latest",()=>manager.Configure(versionSource.Repo,releaseTag:releaseTag,changeTag:true))];
                 case "asset":
-                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
                     var assetSource = manager.Require(Repositories.Parse(arg));
                     if (tail.Length == 0) return [Info("Asset filter for " + assetSource.Repo,
                         "Current: " + (assetSource.AssetPattern ?? "(all compatible ZIPs)") + ". Type ghpm asset owner/repo REGEX or clear.")];
@@ -471,7 +478,13 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             Action = _ => { context.API.ChangeQuery(keyword + " " + command, true); return false; } };
     private Result Run(string title, string subtitle, Func<Task> action, int score = 100) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = score,
-            Action = actionContext => { reviews.Clear(); _ = manager!.Run(action); return true; } };
+            Action = actionContext => { _ = RunAndInvalidate(action); return true; } };
+    private async Task RunAndInvalidate(Func<Task> action)
+    {
+        reviews.Clear();
+        try { await manager!.Run(action); }
+        finally { reviews.Clear(); }
+    }
     private Result Open(string title, string subtitle, string url) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 10,
             Action = _ => { context.API.OpenWebUrl(url); return true; } };

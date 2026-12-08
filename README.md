@@ -76,6 +76,8 @@ ghpm source owner/repo
 
 Tracking does not install code. Select the compatible release package, review its plugin identity and approve installation if you trust the source. Use `ghpm bind owner/repo` to link an existing installation for tracking, or `ghpm adopt owner/repo` to accept the installed build for future managed updates. Neither reinstalls the plugin; adoption does not prove the installed build's origin.
 
+To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). When the check finishes, select **Review results** in the notification or repeat the command, then choose the release ZIP. Checks and downloads report their status; tracking alone never installs a plugin.
+
 Check for updates with `ghpm updates`, or prepare eligible batch updates with `ghpm update all`.
 
 ### Private repositories
@@ -159,6 +161,7 @@ See the [profile guide](docs/profiles.md) for supported formats, size limits, de
 | `ghpm add owner/repo` | Track a repository |
 | `ghpm list [search]` | Browse tracked sources |
 | `ghpm source owner/repo` | Inspect releases and choose a package |
+| `ghpm install owner/repo` / `ghpm update owner/repo` | Track if needed, check releases and choose a ZIP |
 | `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build |
 | `ghpm updates` / `ghpm check` | Check releases or refresh without the cache |
 | `ghpm update all` | Prepare eligible batch updates |
@@ -203,5 +206,3 @@ Third-party dependencies and plugins managed by this application retain their ow
 <div align="center">
   <sub>Built for Flow Launcher · No GitHub account required for public repositories</sub>
 </div>
-
-To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). When the check finishes, select **Review results** in the notification or repeat the command, then choose the release ZIP. Checks and downloads report their status; tracking alone never installs a plugin.

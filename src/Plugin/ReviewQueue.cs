@@ -3,7 +3,7 @@ namespace Flow.Launcher.Plugin.GitHubPluginManager;
 // Explicit launcher review actions outlive individual keystroke/query cancellation.
 internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
 {
-    private sealed record Entry(DateTimeOffset Created,Task<T> Task);
+    private sealed record Entry(DateTimeOffset Created,Task<T> Task,bool Invalidated = false);
     private readonly object gate = new();
     private readonly Dictionary<TKey,Entry> entries = new();
     private readonly CancellationTokenSource lifetime = new();
@@ -14,7 +14,7 @@ internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
         lock (gate)
         {
             if (!entries.TryGetValue(key,out var entry)) return null;
-            if (entry.Task.IsCompleted && DateTimeOffset.UtcNow - entry.Created >= TimeSpan.FromMinutes(5))
+            if (entry.Task.IsCompleted && (entry.Invalidated || DateTimeOffset.UtcNow - entry.Created >= TimeSpan.FromMinutes(5)))
             {
                 entries.Remove(key);
                 return null;
@@ -47,9 +47,12 @@ internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
     {
         lock (gate)
         {
-            // In-flight checks stay tracked so clearing stale results cannot spawn duplicate requests.
-            foreach (var key in entries.Where(pair => pair.Value.Task.IsCompleted).Select(pair => pair.Key).ToArray())
-                entries.Remove(key);
+            // Keep running work for deduplication, but do not expose its eventual stale result.
+            foreach (var key in entries.Keys.ToArray())
+            {
+                if (entries[key].Task.IsCompleted) entries.Remove(key);
+                else entries[key] = entries[key] with { Invalidated = true };
+            }
         }
     }
 

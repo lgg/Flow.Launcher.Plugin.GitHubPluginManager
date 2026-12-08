@@ -112,6 +112,7 @@ internal sealed partial class Manager
     {
         if (Modified(ownId)) throw new InvalidOperationException("Restart Flow Launcher to finish the pending self-update.");
         var source = Require(SelfRepo);
+        api.ShowMsg("Checking GitHub Plugin Manager","Looking for a newer manager release.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var selected = await Latest(source, true, timeout.Token);
         if (selected == null || selected.Assets.Count != 1)
