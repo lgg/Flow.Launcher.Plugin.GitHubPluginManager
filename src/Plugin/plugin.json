@@ -1,0 +1,13 @@
+{
+  "ID": "a4e7fc5e-4058-4db4-b0c8-61a7b3493f25",
+  "ActionKeyword": "ghpm",
+  "Name": "GitHub Plugin Manager",
+  "Description": "Install, track and update Flow Launcher plugins directly from GitHub Releases.",
+  "Author": "lgg",
+  "Version": "1.0.0",
+  "Language": "csharp",
+  "Website": "https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager",
+  "IcoPath": "Images/icon.png",
+  "ExecuteFileName": "Flow.Launcher.Plugin.GitHubPluginManager.dll",
+  "MinimumAppVersion": "2.1.0"
+}

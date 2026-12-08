@@ -1,0 +1,159 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace GitHubPluginManager.Core;
+
+public sealed record Manifest(string ID, string Name, string Version, string Language, string ExecuteFileName,
+    string IcoPath, string? Author, string? Description, string? Website, string? MinimumAppVersion);
+
+public static class Packages
+{
+    private const long ExpandedLimit = 512L * 1024 * 1024;
+    private const int EntryLimit = 12000;
+    private static readonly Regex IdPattern = new(@"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$", RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> Languages = new(StringComparer.OrdinalIgnoreCase)
+    { "CSharp", "FSharp", "Python", "Python_v2", "Executable", "Executable_V2", "TypeScript", "TypeScript_V2", "JavaScript", "JavaScript_V2" };
+    private static readonly Regex Reserved = new(@"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly char[] Invalid = ['<','>',':','"','/','\\','|','?','*'];
+    public static bool SafeComponent(string value) =>
+        value.Length is > 0 and <= 180 && value is not "." and not ".." &&
+        !value.EndsWith('.') && !value.EndsWith(' ') &&
+        !value.Any(c => c < 32 || Invalid.Contains(c)) && !Reserved.IsMatch(value);
+
+    public static string SafePath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length > 512 || path.Contains('\\'))
+            throw new InvalidDataException("Invalid archive path.");
+        var segments = path.TrimEnd('/').Split('/');
+        if (segments.Any(s => !SafeComponent(s))) throw new InvalidDataException("Unsafe archive path: " + path);
+        return string.Join('/', segments);
+    }
+    public static string Hash(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
+    // Validate without extracting executable content; emit a canonical ZIP with the manifest at its root.
+    public static Manifest Normalize(string input, string output)
+    {
+        if (new FileInfo(input).Length > Releases.MaxArchiveBytes) throw new InvalidDataException("ZIP too large.");
+        using var zip = ZipFile.OpenRead(input);
+        if (zip.Entries.Count is 0 or > EntryLimit) throw new InvalidDataException("Unexpected archive entry count.");
+        var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        var allPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var entry in zip.Entries)
+        {
+            string path = SafePath(entry.FullName);
+            uint attr = unchecked((uint)entry.ExternalAttributes);
+            uint kind = (attr >> 16) & 0xF000;
+            if ((attr & 0x400) != 0 || kind is 0xA000 or 0x6000 or 0x2000 or 0x1000 or 0xC000)
+                throw new InvalidDataException("Archive contains a link or special file.");
+            if (!allPaths.Add(path)) throw new InvalidDataException("Duplicate archive entry: " + path);
+            if (entry.FullName.EndsWith('/'))
+            {
+                if (entry.Length != 0) throw new InvalidDataException("Invalid directory entry.");
+                continue;
+            }
+            total = checked(total + entry.Length);
+            if (total > ExpandedLimit) throw new InvalidDataException("Expanded ZIP exceeds limit.");
+            entries.Add(path, entry);
+        }
+        foreach (var path in allPaths)
+        {
+            for (int slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+                if (entries.ContainsKey(path[..slash])) throw new InvalidDataException("Archive path conflicts with file.");
+        }
+        var manifests = entries.Keys.Where(p => p.Split('/')[^1].Equals("plugin.json", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (manifests.Count != 1) throw new InvalidDataException("ZIP must contain exactly one plugin.json.");
+        string manifestPath = manifests[0];
+        int index = manifestPath.LastIndexOf('/');
+        string prefix = index < 0 ? "" : manifestPath[..(index + 1)];
+        if (prefix.Count(c => c == '/') > 1 || entries.Keys.Any(p => !p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("ZIP must contain a plugin at root or in one wrapper directory.");
+        var manifestEntry = entries[manifestPath];
+        if (manifestEntry.Length > 128 * 1024) throw new InvalidDataException("Manifest exceeds size limit.");
+        Manifest manifest;
+        using (var reader = manifestEntry.Open())
+            manifest = JsonSerializer.Deserialize<Manifest>(reader) ?? throw new InvalidDataException("Invalid plugin manifest.");
+        ValidateManifest(manifest);
+        if (!entries.ContainsKey(prefix + SafePath(manifest.ExecuteFileName.Replace('\\','/'))))
+            throw new InvalidDataException("Plugin executable declared in manifest is missing.");
+        if (!string.IsNullOrWhiteSpace(manifest.IcoPath) &&
+            !entries.ContainsKey(prefix + SafePath(manifest.IcoPath.Replace('\\','/'))))
+            throw new InvalidDataException("Plugin icon declared in manifest is missing.");
+        using (var target = ZipFile.Open(output, ZipArchiveMode.Create))
+        {
+            foreach (var item in entries)
+            {
+                var path = item.Key[prefix.Length..];
+                if (path.Equals("plugin.json", StringComparison.OrdinalIgnoreCase)) path = "plugin.json";
+                var e = target.CreateEntry(path, CompressionLevel.Optimal);
+                using var source = item.Value.Open();
+                using var dest = e.Open();
+                CopyExact(source, dest, item.Value.Length);
+            }
+        }
+        if (new FileInfo(output).Length > Releases.MaxArchiveBytes) throw new InvalidDataException("Normalized ZIP exceeds limit.");
+        return manifest;
+    }
+
+    private static void CopyExact(Stream source, Stream destination, long expected)
+    {
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int n;
+        while ((n = source.Read(buffer)) > 0)
+        {
+            total += n;
+            if (total > expected) throw new InvalidDataException("Entry expanded beyond declared size.");
+            destination.Write(buffer, 0, n);
+        }
+        if (total != expected) throw new InvalidDataException("Truncated archive entry.");
+    }
+
+    public static void ValidateManifest(Manifest m)
+    {
+        if (string.IsNullOrWhiteSpace(m.ID) || !IdPattern.IsMatch(m.ID) ||
+            string.IsNullOrWhiteSpace(m.Name) || !SafeComponent(m.Name) ||
+            string.IsNullOrWhiteSpace(m.Version) || m.Version.Length > 32 ||
+            !Regex.IsMatch(m.Version, @"^[0-9]+(\.[0-9]+){1,3}$", RegexOptions.CultureInvariant) || Versions.Parse(m.Version) == null ||
+            string.IsNullOrWhiteSpace(m.Language) || !Languages.Contains(m.Language) ||
+            string.IsNullOrWhiteSpace(m.ExecuteFileName))
+            throw new InvalidDataException("Manifest requires a safe ID, name, numeric version, supported language and executable.");
+        if (!string.IsNullOrEmpty(m.MinimumAppVersion) && Versions.Parse(m.MinimumAppVersion) == null)
+            throw new InvalidDataException("Invalid MinimumAppVersion.");
+        SafePath(m.ExecuteFileName.Replace('\\','/'));
+        if (!string.IsNullOrEmpty(m.IcoPath)) SafePath(m.IcoPath.Replace('\\','/'));
+    }
+
+    public static void BackupDirectory(string directory, string output)
+    {
+        if (!Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
+        long total = 0;
+        int count = 0;
+        using var zip = ZipFile.Open(output, ZipArchiveMode.Create);
+        void Walk(string current)
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Backup contains a directory link.");
+            foreach (var file in Directory.EnumerateFiles(current))
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Backup contains a file link.");
+                var info = new FileInfo(file);
+                total = checked(total + info.Length);
+                if (total > ExpandedLimit || ++count > EntryLimit) throw new InvalidDataException("Backup exceeds limits.");
+                var relative = SafePath(Path.GetRelativePath(directory, file).Replace('\\','/'));
+                using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var target = zip.CreateEntry(relative, CompressionLevel.Optimal).Open();
+                CopyExact(input, target, info.Length);
+            }
+            foreach (var dir in Directory.EnumerateDirectories(current)) Walk(dir);
+        }
+        Walk(directory);
+    }
+}

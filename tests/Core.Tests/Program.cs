@@ -1,0 +1,182 @@
+using GitHubPluginManager.Core;
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+var sandbox = Path.Combine(Path.GetTempPath(), "ghpm-tests-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(sandbox);
+int assertions = 0;
+void Check(bool ok, string description)
+{
+    assertions++;
+    if (!ok) throw new Exception("FAILED: " + description);
+}
+void Reject(Action action, string description)
+{
+    bool rejected = false;
+    try { action(); }
+    catch (Exception ex) when (ex is FormatException or InvalidDataException or ArgumentException or InvalidOperationException or JsonException)
+    { rejected = true; }
+    Check(rejected, description);
+}
+async Task RejectAsync(Func<Task> action, string description)
+{
+    bool rejected = false;
+    try { await action(); }
+    catch (Exception ex) when (ex is InvalidDataException or HttpRequestException)
+    { rejected = true; }
+    Check(rejected, description);
+}
+string PathFor(string name) => Path.Combine(sandbox, name);
+var valid = new Manifest("12345678-0000-0000-0000-000000000000", "Test Plugin", "1.2.3",
+    "csharp", "Test.dll", "Images/icon.png", "Owner", "Test", "https://github.com/owner/repo", "2.1.0");
+string json = JsonSerializer.Serialize(valid);
+void Zip(string file, params (string Name, string Data)[] entries)
+{
+    using var z = ZipFile.Open(file, ZipArchiveMode.Create);
+    foreach (var item in entries)
+    {
+        using var writer = new StreamWriter(z.CreateEntry(item.Name).Open(), new UTF8Encoding(false));
+        writer.Write(item.Data);
+    }
+}
+Asset A(string name, string? digest = null, long size = 10) =>
+    new(name, "https://github.com/owner/repo/releases/download/v1.2.3/" + name, size, digest, "uploaded");
+Release R(string tag, bool pre, int day, params Asset[] assets) =>
+    new(tag, false, pre, new DateTimeOffset(2025, 1, day, 0, 0, 0, TimeSpan.Zero), assets.ToList());
+var source = new Source("owner/repo");
+
+try
+{
+    Check(Repositories.Parse("https://github.com/Owner/Repo.git/") == "owner/repo", "normalize URL");
+    Check(Repositories.Parse("owner/repo") == "owner/repo", "repository shorthand");
+    foreach (var bad in new[] {"http://github.com/a/b", "https://github.com.evil/a/b", "https://github.com:123/a/b",
+        "https://user@github.com/a/b", "https://github.com/a/b/releases", "owner/../repo", "a/%2e%2e",
+        "https://github.com/a/b?token=abc", "file:///C:/test", "owner/repo#frag", "a\\b"})
+        Reject(() => Repositories.Parse(bad), "reject repository " + bad);
+    Check(Versions.Parse("v2.10.0", true) > Versions.Parse("2.9.9"), "numeric comparison");
+    Check(Versions.Parse("1.2") == Versions.Parse("1.2.0.0"), "normalized trailing zeros");
+    Check(Versions.Parse("v1.2.3-beta.1", true) == Versions.Parse("1.2.3"), "tag numeric part");
+    Check(Versions.Parse("latest", true) == null, "unknown tag");
+    var releases = new[] {
+        R("v1.3.0-beta.1", false, 4, A("plugin.zip")),
+        R("v1.2.3", false, 3, A("plugin-win-x64.zip"), A("plugin-win-arm64.zip"), A("plugin-linux-x64.zip")),
+        R("v1.2.0", false, 2, A("plugin.zip")),
+        R("v9.0.0", false, 5, A("draft.zip")) with { Draft = true }
+    };
+    var stable = Releases.Select(releases, source, "X64");
+    Check(stable?.Release.Tag == "v1.2.3", "stable excludes prerelease tag and draft");
+    Check(stable?.Assets.Single().Name == "plugin-win-x64.zip", "architecture and OS filter");
+    Check(Releases.Select(releases, source with { Prerelease = true }, "X64")?.Release.Tag == "v1.3.0-beta.1", "allow prerelease");
+    Check(Releases.Select(releases, source, "Arm64")?.Assets.Single().Name == "plugin-win-arm64.zip", "arm64");
+    Check(Releases.Select(releases, source with { AssetPattern = "^plugin\\.zip$" }, "X64")?.Release.Tag == "v1.2.0", "filtered older compatible release");
+    Check(Releases.Select([R("v1.0.0", false, 1, A("a.zip"), A("b.zip"))], source, "X64")?.Assets.Count == 2, "ambiguous ZIPs retained");
+    Check(Releases.Select([R("v1.0.0", false, 1, A("too-big.zip", size: Releases.MaxArchiveBytes + 1))], source, "X64") == null, "oversize excluded");
+    Reject(() => Releases.AssetFilter("["), "invalid regex");
+    Reject(() => Releases.AssetFilter(new string('a',257)), "regex length");
+
+    Zip(PathFor("good.zip"), ("plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"));
+    Check(Packages.Normalize(PathFor("good.zip"),PathFor("normalized.zip")).ID == valid.ID, "root package validation");
+    using (var z = ZipFile.OpenRead(PathFor("normalized.zip")))
+        Check(z.GetEntry("plugin.json") != null && z.GetEntry("Images/icon.png") != null, "normalized archive");
+    Zip(PathFor("wrapper.zip"), ("Folder/plugin.json",json),("Folder/Test.dll","dummy"),("Folder/Images/icon.png","image"));
+    Check(Packages.Normalize(PathFor("wrapper.zip"),PathFor("flat.zip")).Version == valid.Version, "wrapper support");
+    using (var z = ZipFile.OpenRead(PathFor("flat.zip"))) Check(z.GetEntry("Test.dll") != null, "flatten wrapper");
+    foreach (var bad in new[] {"../evil.dll","/absolute","C:/evil.dll","folder/../../evil.dll",
+        "file.dll:stream","CON","dir/AUX.txt","bad. /x","bad /x","a\\b"})
+    {
+        string input = PathFor(Guid.NewGuid().ToString("N")+".zip");
+        Zip(input, ("plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"),(bad,"bad"));
+        Reject(() => Packages.Normalize(input,PathFor(Guid.NewGuid().ToString("N")+".zip")), "reject unsafe ZIP entry " + bad);
+    }
+    Zip(PathFor("duplicates.zip"),("plugin.json",json),("Test.dll","dummy"),("test.DLL","bad"),("Images/icon.png","image"));
+    Reject(() => Packages.Normalize(PathFor("duplicates.zip"),PathFor("dup-out.zip")), "case-insensitive duplicate");
+    Zip(PathFor("missing.zip"),("plugin.json",json),("Images/icon.png","image"));
+    Reject(() => Packages.Normalize(PathFor("missing.zip"),PathFor("missing-out.zip")), "missing executable");
+    Zip(PathFor("many.zip"),("plugin.json",json),("other/plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"));
+    Reject(() => Packages.Normalize(PathFor("many.zip"),PathFor("many-out.zip")), "multiple manifests");
+    Zip(PathFor("conflict.zip"),("plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"),("Test.dll/child","bad"));
+    Reject(() => Packages.Normalize(PathFor("conflict.zip"),PathFor("conflict-out.zip")), "file/directory conflict");
+    Zip(PathFor("link.zip"),("plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"),("link","target"));
+    using (var z = ZipFile.Open(PathFor("link.zip"), ZipArchiveMode.Update))
+        z.GetEntry("link")!.ExternalAttributes = unchecked((int)0xA1FF0000);
+    Reject(() => Packages.Normalize(PathFor("link.zip"),PathFor("link-out.zip")), "symbolic link");
+    Reject(() => Packages.ValidateManifest(valid with { Name = "../outside" }), "unsafe plugin name");
+    Reject(() => Packages.ValidateManifest(valid with { ExecuteFileName = "../other.dll" }), "unsafe executable");
+    Reject(() => Packages.ValidateManifest(valid with { Version = "v1.2.3" }), "native version requires numeric");
+    Reject(() => Packages.ValidateManifest(valid with { Version = "1.2.3 " }), "version cannot have trailing whitespace");
+    Reject(() => Packages.ValidateManifest(valid with { Language = "unknown" }), "unsupported language");
+    var installed = PathFor("installed");
+    Directory.CreateDirectory(Path.Combine(installed,"Images"));
+    File.WriteAllText(Path.Combine(installed,"plugin.json"),json);
+    File.WriteAllText(Path.Combine(installed,"Test.dll"),"original");
+    File.WriteAllText(Path.Combine(installed,"Images","icon.png"),"image");
+    Packages.BackupDirectory(installed,PathFor("backup.zip"));
+    Check(Packages.Normalize(PathFor("backup.zip"),PathFor("backup-normalized.zip")).Version == valid.Version, "backup can be restored");
+    Check(Packages.Hash(PathFor("backup.zip")).Length == 64, "sha256");
+
+    var storePath = PathFor("state");
+    var store = new StateStore(storePath);
+    store.Put(source with { PluginId = valid.ID, Name = valid.Name, AssetPattern = "win-x64" });
+    store.SetWatch(true);
+    store.Put(new Source("another/repo"));
+    Check(new StateStore(storePath).Watch, "watch persists through source change");
+    Check(new StateStore(storePath).Find(source.Repo)?.PluginId == valid.ID, "source binding persists");
+    Reject(() => store.Put(new Source("fork/repo", valid.ID.ToUpperInvariant())), "duplicate plugin binding");
+    var bound = store.Find(source.Repo)!;
+    store.Put(bound with { Pending = new Pending("test.zip",new string('a',64),"1.0.0",valid.ID,"rollback") });
+    Check(new StateStore(storePath).Find(source.Repo)?.Pending?.Kind == "rollback", "rollback journal persists");
+    store.Remove("another/repo");
+    Check(new StateStore(storePath).Snapshot().Count == 1, "remove only selected source");
+    string corrupt = PathFor("corrupt");
+    Directory.CreateDirectory(corrupt);
+    File.WriteAllText(Path.Combine(corrupt,"sources.json"),"{invalid");
+    Reject(() => new StateStore(corrupt), "invalid state fails closed");
+    Check(File.ReadAllText(Path.Combine(corrupt,"sources.json")) == "{invalid", "corrupt state not overwritten");
+
+    // Exercise HTTP through an injected handler, including real serialized release payloads.
+    byte[] bytes = Encoding.UTF8.GetBytes("release bytes");
+    string digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    var downloadAsset = A("test.zip",digest,bytes.Length);
+    int requests = 0;
+    using (var client = new GitHubClient(new FakeHandler(req =>
+    {
+        requests++;
+        if (req.RequestUri!.Host == "api.github.com")
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(JsonSerializer.Serialize(new[]{R("v1.2.3",false,3,downloadAsset)})) };
+        if (req.RequestUri.Host == "github.com")
+            return new HttpResponseMessage(HttpStatusCode.Redirect)
+            { Headers = { Location = new Uri("https://release-assets.githubusercontent.com/test") } };
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+    })))
+    {
+        Check((await client.LatestAsync(source,"X64",false,default))?.Release.Tag == "v1.2.3", "API JSON deserialization");
+        await client.LatestAsync(source,"X64",false,default);
+        Check(requests == 1, "cache avoids duplicate request");
+        client.Invalidate(source.Repo);
+        await client.LatestAsync(source,"X64",false,default);
+        Check(requests == 2, "invalidate refreshes");
+        await client.DownloadAsync(source.Repo,downloadAsset,PathFor("download.zip"),default);
+        Check(File.ReadAllBytes(PathFor("download.zip")).SequenceEqual(bytes), "GitHub redirect and digest");
+        await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset with { Digest = "sha256:" + new string('0',64) },PathFor("bad-digest.zip"),default), "reject digest mismatch");
+        await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset with { Size = bytes.Length+1 },PathFor("bad-size.zip"),default), "reject size mismatch");
+        await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset with { DownloadUrl = "https://github.com/other/repo/releases/download/v1/test.zip" },PathFor("bad-origin.zip"),default), "reject cross-repository asset");
+    }
+    using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Redirect)
+    { Headers = { Location = new Uri("https://untrusted.example/test") } })))
+        await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset,PathFor("redirect.zip"),default), "reject external redirect");
+    using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
+    { Headers = { { "X-RateLimit-Remaining", "0" } } })))
+        await RejectAsync(() => client.LatestAsync(source,"X64",false,default), "rate limit not reported as no release");
+    Console.WriteLine($"Passed {assertions} assertions: repository validation, release selection, ZIP safety, backup, persistence and HTTP.");
+}
+finally { Directory.Delete(sandbox, true); }
+
+sealed class FakeHandler(Func<HttpRequestMessage,HttpResponseMessage> respond) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(respond(request));
+}

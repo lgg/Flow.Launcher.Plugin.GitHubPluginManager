@@ -1,0 +1,112 @@
+name: Build, test and release
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release if its version is not already released
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghpm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - name: Run core regression suite
+        run: dotnet run --project tests/Core.Tests/Core.Tests.csproj -c Release
+      - name: Restore plugin
+        run: dotnet restore src/Plugin/Flow.Launcher.Plugin.GitHubPluginManager.csproj
+      - name: Build plugin
+        run: dotnet build src/Plugin/Flow.Launcher.Plugin.GitHubPluginManager.csproj -c Release --no-restore
+      - name: Run manager host-contract regression suite
+        run: dotnet run --project tests/Host.Tests/Host.Tests.csproj -c Release
+      - name: Package exact built plugin
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = 'src/Plugin/Flow.Launcher.Plugin.GitHubPluginManager.csproj'
+          $manifest = Get-Content 'src/Plugin/plugin.json' -Raw | ConvertFrom-Json
+          $version = $manifest.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          [xml]$xml = Get-Content $project -Raw
+          $nodes = $xml.SelectNodes('/Project/PropertyGroup/Version')
+          if ($nodes.Count -ne 1 -or $nodes[0].InnerText.Trim() -cne $version) { throw 'Project/manifest version mismatch' }
+          dotnet publish $project -c Release --no-build -o package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll')) {
+            if (-not (Test-Path -LiteralPath (Join-Path 'package' $entry) -PathType Leaf)) { throw "Missing $entry" }
+          }
+          if (Test-Path 'package/Flow.Launcher.Plugin.dll') { throw 'Package must not ship the host API assembly' }
+          $packed = Get-Content 'package/plugin.json' -Raw | ConvertFrom-Json
+          if ($packed.Version -cne $version -or $packed.ID -cne $manifest.ID) { throw 'Packaged manifest mismatch' }
+          New-Item -ItemType Directory -Force output | Out-Null
+          $zip = "output/GitHubPluginManager-$version.zip"
+          Compress-Archive -Path 'package/*' -DestinationPath $zip -Force
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll')) {
+              if (-not $archive.GetEntry($entry)) { throw "Missing archive entry: $entry" }
+            }
+          } finally { $archive.Dispose() }
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $zip)" | Set-Content "output/SHA256SUMS.txt"
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitHubPluginManager-tested-package
+          path: output/
+          if-no-files-found: error
+      - name: Check release availability
+        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.publish)
+        id: release
+        uses: actions/github-script@v7
+        env:
+          TAG: ${{ steps.package.outputs.tag }}
+        with:
+          script: |
+            const tag = process.env.TAG;
+            try {
+              await github.rest.repos.getReleaseByTag({...context.repo, tag});
+              core.setOutput('create', 'false');
+              return;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            try {
+              const ref = await github.rest.git.getRef({...context.repo, ref:'tags/'+tag});
+              if (ref.data.object.sha !== context.sha || ref.data.object.type !== 'commit')
+                throw new Error('Tag exists for a different source; review before publishing');
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.setOutput('create', 'true');
+      - name: Publish validated release
+        if: steps.release.outputs.create == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            output/*.zip
+            output/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: true

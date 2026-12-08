@@ -1,0 +1,252 @@
+using Flow.Launcher.Plugin;
+using GitHubPluginManager.Core;
+using System.Threading;
+
+namespace Flow.Launcher.Plugin.GitHubPluginManager;
+
+public sealed class Main : IAsyncPlugin, IDisposable
+{
+    private const string Icon = "Images/icon.png";
+    private PluginInitContext context = null!;
+    private Manager? manager;
+    private string? startupError;
+    public Task InitAsync(PluginInitContext ctx)
+    {
+        context = ctx;
+        try { manager = new Manager(ctx); manager.StartWatch(); }
+        catch (Exception ex)
+        {
+            startupError = ex.Message;
+            ctx.API.LogError(nameof(Main), "Source store could not be loaded: " + ex.Message);
+        }
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => manager?.StopWatch();
+
+    public async Task<List<Result>> QueryAsync(Query query, CancellationToken token)
+    {
+        if (manager == null) return [Info("GitHub Plugin Manager unavailable", startupError ?? "Initialization failed.")];
+        string search = (query.Search ?? "").Trim();
+        string keyword = string.IsNullOrWhiteSpace(query.ActionKeyword) ? "ghpm" : query.ActionKeyword;
+        string[] words = search.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        string command = words.FirstOrDefault()?.ToLowerInvariant() ?? "";
+        string arg = words.Length >= 2 ? words[1] : "";
+        string tail = words.Length == 3 ? words[2].Trim() : "";
+        try
+        {
+            switch (command)
+            {
+                case "":
+                    return Menu(keyword, "");
+                case "add":
+                    if (arg.Length == 0) return [Info("Add a GitHub repository", "Type ghpm add owner/repo or a GitHub repository URL.")];
+                    string repo = Repositories.Parse(arg);
+                    if (tail.Length > 0) throw new FormatException("Add one repository at a time.");
+                    return [Run("Track " + repo, "Trust this source for future explicit installs and updates. No code is installed now.", () => manager.Add(repo))];
+                case "list":
+                    return ListSources(keyword, string.Join(" ", words.Skip(1)));
+                case "updates":
+                    return await Updates(keyword, false, token);
+                case "check":
+                    return await Updates(keyword, true, token);
+                case "source":
+                case "install":
+                case "update":
+                case "replace":
+                    if (command == "update" && arg.Equals("all", StringComparison.OrdinalIgnoreCase))
+                        return [Run("Update all eligible tracked plugins", "Uses one unambiguous ZIP per newer release; skips unbound, ambiguous and pending sources. Review each source first.", manager.UpdateAll)];
+                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    return await SourceResults(keyword, Repositories.Parse(arg), command, token);
+                case "remove":
+                case "rollback":
+                case "resume":
+                case "cancel":
+                case "releases":
+                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    var target = manager.Require(Repositories.Parse(arg));
+                    return command switch
+                    {
+                        "remove" => [Run("Stop tracking " + target.Repo, "Does not uninstall the plugin or delete backups.", () => manager.Remove(target.Repo))],
+                        "rollback" => target.Backup == null
+                            ? [Info("No saved backup", "A backup is created before each managed update.")]
+                            : [Run("Rollback to " + target.Backup.Version, target.Repo + " — uninstall current version while keeping plugin data files, restart, then resume.", () => manager.Rollback(target.Repo))],
+                        "resume" => target.Pending == null
+                            ? [Info("No pending operation", target.Repo)]
+                            : [Run("Resume " + target.Pending.Kind + " to " + target.Pending.Version, target.Repo + " — install the verified saved package after restart.", () => manager.Resume(target.Repo))],
+                        "cancel" => [Run("Clear pending operation for " + target.Repo, "Only allowed if a plugin is still installed. Keeps all archives.", () => manager.Cancel(target.Repo))],
+                        _ => [Open("Open GitHub releases", target.Repo, "https://github.com/" + target.Repo + "/releases")]
+                    };
+                case "prerelease":
+                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    var prereleaseSource = manager.Require(Repositories.Parse(arg));
+                    if (tail is not ("on" or "off"))
+                        return [Navigate(keyword, "Enable prereleases", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " on"),
+                                Navigate(keyword, "Stable releases only", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " off")];
+                    return [Run("Set prerelease " + tail, prereleaseSource.Repo, () => manager.Configure(prereleaseSource.Repo, prerelease: tail == "on"))];
+                case "asset":
+                    if (arg.Length == 0) return SourcePicker(keyword, command);
+                    var assetSource = manager.Require(Repositories.Parse(arg));
+                    if (tail.Length == 0) return [Info("Asset filter for " + assetSource.Repo,
+                        "Current: " + (assetSource.AssetPattern ?? "(all compatible ZIPs)") + ". Type ghpm asset owner/repo REGEX or clear.")];
+                    string? pattern = tail.Equals("clear", StringComparison.OrdinalIgnoreCase) ? null : tail;
+                    Releases.AssetFilter(pattern);
+                    return [Run("Save asset filter", pattern ?? "Clear filter", () => manager.Configure(assetSource.Repo, pattern: pattern, changePattern: true))];
+                case "watch":
+                    if (arg.Equals("on", StringComparison.OrdinalIgnoreCase))
+                        return [Run("Enable release notifications", "Checks every six hours while Flow Launcher runs; never installs automatically.", () => manager.SetWatch(true))];
+                    if (arg.Equals("off", StringComparison.OrdinalIgnoreCase))
+                        return [Run("Disable release notifications", "Manual checks remain available.", () => manager.SetWatch(false))];
+                    return [Navigate(keyword, "Release notifications: " + (manager.Store.Watch ? "on" : "off"),
+                        "Enable notifications", "watch on"),
+                        Navigate(keyword, "Disable release notifications", "Manual checks only", "watch off")];
+                case "backups":
+                    return [new Result { Title = "Open backup archive folder", SubTitle = manager.Archives, IcoPath = Icon, Score = 100,
+                        Action = _ => { context.API.OpenDirectory(manager.Archives); return true; } }];
+                case "restart":
+                    return [Run("Restart Flow Launcher", "Apply queued plugin changes.", manager.Restart)];
+                case "help":
+                    return Menu(keyword, "");
+                default:
+                    return Menu(keyword, search);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return []; }
+        catch (Exception ex) { return [Info("GitHub Plugin Manager", ex.Message)]; }
+    }
+
+    private List<Result> Menu(string keyword, string filter)
+    {
+        var rows = new (string Command, string Title, string Description)[]
+        {
+            ("add ", "Add repository", "Track a public GitHub repository."),
+            ("list", "Tracked sources", "Browse tracked repositories and manage their settings."),
+            ("updates", "Available updates", "Check releases using the five-minute cache."),
+            ("check", "Refresh releases", "Force a fresh check for every tracked source."),
+            ("update all", "Update all", "Prepare unambiguous newer packages, then restart once."),
+            ("install ", "Install from a repository", "Review and choose a release ZIP."),
+            ("replace ", "Replace with a fork", "Explicit equal/older version replacement, with backup and two restarts."),
+            ("rollback ", "Rollback", "Restore the last backed-up older version."),
+            ("resume ", "Resume rollback / replacement", "Install a pending package after restart."),
+            ("prerelease ", "Prerelease channel", "Enable or disable prereleases per repository."),
+            ("asset ", "Asset filter", "Select release ZIPs by a bounded regular expression."),
+            ("remove ", "Untrack repository", "Keep installed files and backups."),
+            ("watch", "Release notifications", "Optional automatic checks; never auto-install."),
+            ("backups", "Backup archives", "Open the saved ZIP folder."),
+            ("restart", "Restart Flow Launcher", "Activate pending changes.")
+        };
+        var results = rows.Where(x => x.Command.StartsWith(filter, StringComparison.OrdinalIgnoreCase) ||
+                                      x.Title.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            .Select(x => Navigate(keyword, x.Title, x.Description, x.Command)).ToList();
+        return results.Count > 0 ? results : [Info("Unknown command", "Type ghpm help for available commands.")];
+    }
+
+    private List<Result> ListSources(string keyword, string filter)
+    {
+        var sources = manager!.Store.Snapshot().Where(s => s.Repo.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+            (s.Name?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+        if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No matching tracked sources.", "add ")];
+        return sources.Select(s =>
+        {
+            string status = s.Pending != null ? "Pending " + s.Pending.Kind + " → " + s.Pending.Version :
+                manager.Modified(s.PluginId) ? "Restart required" : manager.Installed(s.PluginId)?.Version ?? "Not installed / unbound";
+            return Navigate(keyword, s.Name ?? s.Repo, s.Repo + " · " + status +
+                (s.Prerelease ? " · prereleases" : " · stable"), "source " + s.Repo);
+        }).ToList();
+    }
+
+    private List<Result> SourcePicker(string keyword, string command)
+    {
+        var sources = manager!.Store.Snapshot();
+        if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No tracked repositories.", "add ")];
+        return sources.Select(s => Navigate(keyword, s.Name ?? s.Repo, s.Repo, command + " " + s.Repo)).ToList();
+    }
+
+    private async Task<List<Result>> Updates(string keyword, bool refresh, CancellationToken token)
+    {
+        var sources = manager!.Store.Snapshot();
+        if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "Track a source first.", "add ")];
+        using var limit = new SemaphoreSlim(4);
+        var tasks = sources.Select(async s =>
+        {
+            await limit.WaitAsync(token);
+            try
+            {
+                if (s.Pending != null) return Navigate(keyword, s.Name ?? s.Repo, "Pending " + s.Pending.Kind + " → " + s.Pending.Version, "resume " + s.Repo, 120);
+                if (manager.Modified(s.PluginId)) return Navigate(keyword, s.Name ?? s.Repo, "Restart required", "restart", 110);
+                var existing = manager.Installed(s.PluginId);
+                var selection = await manager.Latest(s, refresh, token);
+                if (selection == null) return Navigate(keyword, s.Name ?? s.Repo, "No matching published ZIP", "source " + s.Repo, 20);
+                var current = Versions.Parse(existing?.Version);
+                var target = Versions.Parse(selection.Release.Tag, true);
+                bool newer = current != null && target != null && target > current;
+                string status = existing == null ? "Install / bind" : newer ? "Update available" :
+                    target == null || current == null ? "Inspect package version" : "No newer release tag";
+                return Navigate(keyword, (s.Name ?? s.Repo) + " — " + status,
+                    (existing?.Version ?? "Not bound") + " → " + selection.Release.Tag + " · " + selection.Assets.Count + " ZIP(s)",
+                    "source " + s.Repo, newer ? 100 : 30);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) { return Navigate(keyword, s.Repo + " — check failed", ex.Message, "source " + s.Repo, 60); }
+            finally { limit.Release(); }
+        });
+        var results = (await Task.WhenAll(tasks)).OrderByDescending(x => x.Score).ToList();
+        results.Add(Navigate(keyword, "Update all eligible plugins", "Review the results above; skip ambiguous or unbound sources.", "update all", 10));
+        return results;
+    }
+
+    private async Task<List<Result>> SourceResults(string keyword, string repo, string command, CancellationToken token)
+    {
+        var source = manager!.Require(repo);
+        var results = new List<Result>();
+        if (source.Pending != null)
+        {
+            results.Add(Navigate(keyword, "Pending " + source.Pending.Kind, source.Pending.Version + " — restart before resuming.", "resume " + repo, 200));
+            results.Add(Navigate(keyword, "Cancel pending operation", "Only if the original plugin is still installed.", "cancel " + repo, 80));
+            return results;
+        }
+        if (manager.Modified(source.PluginId))
+            return [Navigate(keyword, "Restart required", repo, "restart", 200)];
+        var existing = manager.Installed(source.PluginId);
+        Selection? selected = null;
+        string? checkError = null;
+        try { selected = await manager.Latest(source, false, token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) { checkError = ex.Message; }
+        if (checkError != null) results.Add(Info("Release check failed", checkError));
+        else if (selected == null) results.Add(Info("No matching release ZIP", "Check the prerelease channel or asset filter."));
+        else
+        {
+            foreach (var asset in selected.Assets)
+            {
+                string verb = command == "replace" ? "Replace using" : "Install / update / bind";
+                results.Add(Run(verb + " " + asset.Name,
+                    repo + " · " + selected.Release.Tag + " · " + (asset.Size / 1024d / 1024d).ToString("0.0") +
+                    " MB · " + (existing?.Version ?? "unbound") + " · validates plugin.json before installation.",
+                    () => manager.Apply(repo, selected.Release, asset, command == "replace"), 100));
+            }
+        }
+        results.Add(Open("View release notes", selected?.Release.Tag ?? repo, "https://github.com/" + repo + "/releases"));
+        if (command == "source")
+        {
+            if (existing != null) results.Add(Navigate(keyword, "Replace with equal/older fork", "Explicit replacement; keeps plugin data files, requires two restarts.", "replace " + repo));
+            if (source.Backup != null) results.Add(Navigate(keyword, "Rollback", "Saved version " + source.Backup.Version, "rollback " + repo));
+            results.Add(Navigate(keyword, "Prerelease channel", source.Prerelease ? "Enabled" : "Stable only", "prerelease " + repo));
+            results.Add(Navigate(keyword, "Asset filter", source.AssetPattern ?? "All compatible ZIPs", "asset " + repo + " "));
+            results.Add(Navigate(keyword, "Untrack repository", "Do not uninstall", "remove " + repo));
+        }
+        return results;
+    }
+
+    private static Result Info(string title, string subtitle) =>
+        new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 100, Action = _ => false };
+    private Result Navigate(string keyword, string title, string subtitle, string command, int score = 50) =>
+        new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = score,
+            Action = _ => { context.API.ChangeQuery(keyword + " " + command, true); return false; } };
+    private Result Run(string title, string subtitle, Func<Task> action, int score = 100) =>
+        new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = score,
+            Action = actionContext => { _ = manager!.Run(action); return true; } };
+    private Result Open(string title, string subtitle, string url) =>
+        new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 10,
+            Action = _ => { context.API.OpenWebUrl(url); return true; } };
+}
