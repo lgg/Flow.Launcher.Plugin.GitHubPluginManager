@@ -668,6 +668,7 @@ try
             (await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
             "notification preferences do not invalidate repository release reviews");
         var beforeRevision=manager.Store.Revision;
+        var beforeRepoRevision=manager.Store.RepositoryRevision(reviewRepo);
         await manager.Configure(reviewRepo,prerelease:true);
         Check(manager.Store.Revision>beforeRevision &&
             (await launcher.QueryAsync(updateQuery,default)).Single().Title=="Check GitHub releases",
@@ -686,6 +687,7 @@ try
         }
         reviewGate=null;
         reviewEntered=null;
+        Check(manager.Store.RepositoryRevision(reviewRepo)>beforeRepoRevision,"reverting a source policy does not resurrect its earlier review revision");
         flow.ReviewNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
         updated.First(result=>result.Title.Contains("plugin.zip")).Action!(null!);
         Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check needs refresh" &&

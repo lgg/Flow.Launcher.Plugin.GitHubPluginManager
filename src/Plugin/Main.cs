@@ -18,12 +18,13 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     private ReviewView? activeReview;
     private static bool Aggregate(string command) => command == "updates" || command == "check" ||
         command.StartsWith("forks",StringComparison.Ordinal) || command.StartsWith("import ",StringComparison.Ordinal);
+    private long ReviewRevision(string command,Source? source) =>
+        Aggregate(command)?manager!.Store.SourceRevision:source==null?0:manager!.Store.RepositoryRevision(source.Repo);
     private ReviewKey ReviewIdentity(string keyword,string command,Source? source) =>
-        new(keyword,command,source,manager!.GitHub.CredentialGeneration,
-            Aggregate(command) ? manager.Store.SourceRevision : 0);
+        new(keyword,command,source,manager!.GitHub.CredentialGeneration,ReviewRevision(command,source));
     private bool IsCurrent(ReviewKey key) => manager != null &&
         key.Credentials == manager.GitHub.CredentialGeneration &&
-        (!Aggregate(key.Command) || key.StateRevision == manager.Store.SourceRevision) &&
+        key.StateRevision==ReviewRevision(key.Command,key.Source) &&
         (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
     private void ObserveReview(Query query,CancellationToken token,string keyword,string command) =>
         Volatile.Write(ref activeReview,new ReviewView(query,token,keyword,command.Trim()));

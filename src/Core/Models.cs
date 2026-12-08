@@ -130,7 +130,12 @@ public sealed class StateStore
     private State state;
     private long revision;
     private long sourceRevision;
+    private readonly Dictionary<string,long> repositoryRevisions=new(StringComparer.OrdinalIgnoreCase);
     public long SourceRevision { get { lock (gate) return sourceRevision; } }
+    public long RepositoryRevision(string repo)
+    {
+        lock(gate)return repositoryRevisions.GetValueOrDefault(repo);
+    }
     public long Revision { get { lock (gate) return revision; } }
     public StateStore(string directory)
     {
@@ -228,7 +233,15 @@ public sealed class StateStore
                 stream.Flush(true);
             }
             File.Move(temp, file, true);
-            if (!state.Sources.SequenceEqual(next.Sources)) sourceRevision++;
+            if (!state.Sources.SequenceEqual(next.Sources))
+            {
+                sourceRevision++;
+                var previous=state.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                var following=next.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                foreach(var repo in previous.Keys.Union(following.Keys,StringComparer.OrdinalIgnoreCase))
+                    if(previous.GetValueOrDefault(repo)!=following.GetValueOrDefault(repo))
+                        repositoryRevisions[repo]=sourceRevision;
+            }
             state = next;
             revision++;
         }
