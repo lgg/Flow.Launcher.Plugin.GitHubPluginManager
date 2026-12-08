@@ -105,7 +105,7 @@ public static class Profiles
     }
     public static void Validate(PortableProfile profile)
     {
-        if (profile.SchemaVersion != 1 || string.IsNullOrWhiteSpace(profile.Name) || profile.Name.Length > 160 ||
+        if (profile.SchemaVersion != 1 || string.IsNullOrWhiteSpace(profile.Name) || profile.Name.Length > 160 || profile.Name.Any(char.IsControl) ||
             profile.Plugins == null || profile.Plugins.Length > MaxPlugins || (profile.Extends?.Length ?? 0) > 8)
             throw new InvalidDataException("Unsupported or invalid profile.");
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -114,7 +114,7 @@ public static class Profiles
         foreach (var entry in profile.Plugins)
         {
             if (entry == null || string.IsNullOrWhiteSpace(entry.Key) || entry.Key.Length > 240 ||
-                entry.Key.Any(char.IsControl) || !keys.Add(entry.Key) || string.IsNullOrWhiteSpace(entry.Name) || entry.Name.Length > 180)
+                entry.Key.Any(char.IsControl) || !keys.Add(entry.Key) || string.IsNullOrWhiteSpace(entry.Name) || entry.Name.Length > 180 || entry.Name.Any(char.IsControl))
                 throw new InvalidDataException("Invalid or duplicate plugin key.");
             if (entry.Id != null && (!Packages.ValidId(entry.Id) || !ids.Add(entry.Id)))
                 throw new InvalidDataException("Invalid or duplicate plugin ID.");

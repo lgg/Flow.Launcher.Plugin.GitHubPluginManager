@@ -149,8 +149,12 @@ internal sealed partial class Manager
     internal async Task<List<ProfileStep>> PlanProfile(PortableProfile profile,CancellationToken token)
     {
         Profiles.Validate(profile);
-        if (profile.Plugins.Any(p=>p.Source=="store") && (api.GetPluginManifest()?.Count ?? 0)==0)
-            await api.UpdatePluginManifestAsync(false,token);
+        if(profile.Plugins.Any(p=>p.Source=="store"))
+        {
+            try { if((api.GetPluginManifest()?.Count??0)==0)await api.UpdatePluginManifestAsync(false,token); }
+            catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+            catch(Exception ex){api.LogWarn(nameof(Manager),"Native catalog refresh failed: "+ex.GetType().Name);}
+        }
         var result = new List<ProfileStep>();
         foreach (var entry in profile.Plugins.OrderBy(p=>string.Equals(p.Id,ownId,StringComparison.OrdinalIgnoreCase)))
         {
@@ -165,7 +169,7 @@ internal sealed partial class Manager
         return result;
     }
 
-    private readonly Dictionary<(string Repo,Asset Asset),(DateTimeOffset At,Manifest Manifest)> profileManifests=new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Repo,Asset Asset),(DateTimeOffset At,Manifest Manifest)> profileManifests=new();
     private async Task<Manifest> InspectProfilePackage(Source source,Selection selection,ProfilePlugin entry,CancellationToken token)
     {
         var asset=selection.Assets.Single();var key=(source.Repo,asset);
@@ -260,8 +264,20 @@ internal sealed partial class Manager
 
     private ProfileStep PreferenceStep(ProfilePlugin entry,PluginMetadata installed)
     {
+        var changes=new List<string>();
+        var current=new HashSet<string>(installed.ActionKeywords??[],StringComparer.OrdinalIgnoreCase);
         bool keywords = !installed.HideActionKeywordPanel && entry.ActionKeywords != null &&
-            !new HashSet<string>(installed.ActionKeywords ?? [],StringComparer.OrdinalIgnoreCase).SetEquals(entry.ActionKeywords);
+            !current.SetEquals(entry.ActionKeywords);
+        if(keywords)
+        {
+            var desired=new HashSet<string>(entry.ActionKeywords!,StringComparer.OrdinalIgnoreCase);
+            var conflicts=desired.Except(current,StringComparer.OrdinalIgnoreCase)
+                .Where(k=>k!="*"&&UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata))
+                    .Any(p=>!string.Equals(p.ID,installed.ID,StringComparison.OrdinalIgnoreCase)&&(p.ActionKeywords??[]).Contains(k,StringComparer.OrdinalIgnoreCase))).ToArray();
+            changes.Add(conflicts.Length>0?"Keyword conflict: "+string.Join(", ",conflicts):
+                "Keywords: "+string.Join(", ",current)+" → "+string.Join(", ",desired));
+        }
+        if(entry.Enabled.HasValue&&entry.Enabled.Value==installed.Disabled)changes.Add(entry.Enabled.Value?"Enable offline":"Disable offline");
         bool settingsChanged=false;
         if(entry.Settings is {Length:>0})
         {
@@ -273,11 +289,12 @@ internal sealed partial class Manager
             {
                 var target=Profiles.SafeLocalPath(root,setting.Target);
                 if(!File.Exists(target)||new FileInfo(target).Length>Profiles.MaxFile||
-                    !Packages.Hash(target).Equals(setting.Sha256,StringComparison.OrdinalIgnoreCase))settingsChanged=true;
+                    !Packages.Hash(target).Equals(setting.Sha256,StringComparison.OrdinalIgnoreCase))
+                {settingsChanged=true;changes.Add("Restore "+setting.Target+" offline");}
             }
         }
         if (keywords || entry.Enabled.HasValue && entry.Enabled.Value == installed.Disabled || settingsChanged)
-            return new(entry,"Review preferences","Installed "+installed.Version+" · review keyword, enabled state and selected settings changes.",true);
+            return new(entry,"Review preferences","Installed "+installed.Version+" · "+string.Join(" · ",changes),true);
         return new(entry,"Skip","Already installed; no selected changes.",false);
     }
 
@@ -461,7 +478,7 @@ internal sealed partial class Manager
             var entry=reviewed.Plugin;
             if(entry.Id==null||entry.Id==ownId)continue;
             var step=await PlanEntry(entry,token);
-            if(step.Action!="Review preferences"||reviewed.Action!="Review preferences")
+            if(step.Action!="Review preferences"||reviewed.Action!="Review preferences"||step.Detail!=reviewed.Detail)
                 continue; // Install/bind/update must finish before restoring settings.
             var installed=Installed(entry.Id)??throw new InvalidOperationException("Plugin disappeared.");
             if(entry.Enabled.HasValue&&entry.Enabled.Value==installed.Disabled)
@@ -520,12 +537,12 @@ internal sealed partial class Manager
             var other = UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata))
                 .Where(p=>!string.Equals(p.ID,installed.ID,StringComparison.OrdinalIgnoreCase))
                 .SelectMany(p=>p.ActionKeywords??[]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var conflicts = desired.Except(current).Where(k=>k!="*" && other.Contains(k)).ToArray();
+            var conflicts = desired.Except(current,StringComparer.OrdinalIgnoreCase).Where(k=>k!="*" && other.Contains(k)).ToArray();
             if (conflicts.Length>0) remaining.Add("Keyword conflict: "+string.Join(", ",conflicts));
             else
             {
-                foreach(var keyword in desired.Except(current)) api.AddActionKeyword(installed.ID,keyword);
-                foreach(var keyword in current.Except(desired)) api.RemoveActionKeyword(installed.ID,keyword);
+                foreach(var keyword in desired.Except(current,StringComparer.OrdinalIgnoreCase)) api.AddActionKeyword(installed.ID,keyword);
+                foreach(var keyword in current.Except(desired,StringComparer.OrdinalIgnoreCase)) api.RemoveActionKeyword(installed.ID,keyword);
                 api.SaveAppAllSettings();
             }
         }

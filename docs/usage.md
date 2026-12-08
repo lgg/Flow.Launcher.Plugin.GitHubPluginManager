@@ -100,3 +100,7 @@ Tracked includes all tracked sources. Managed includes verified and explicitly a
 ## Restricted local plugins
 
 Built-in means a known Flow Launcher built-in ID. External means the loaded directory is outside the supported user plugin folder. Duplicate ID means distinct loaded host metadata records share an ID; it does not imply two installed folders. Linked directory, Invalid ID and Unavailable indicate separate safety restrictions. The detail pane explains the reason. The manager does not modify restricted plugins.
+
+## Portable profiles
+
+See [the profile guide](profiles.md) for JSON/ZIP export, private GitHub inputs, native Store installation, inheritance, explicit sync, settings adapters, offline restore and rollback. `ghpm import` continues to mean import of local GitHub source candidates; use `ghpm profile import` for a configuration file. `ghpm version owner/repo TAG` pins a release tag; `latest` clears it. The standalone Profiles tab exposes all reviewed operations.

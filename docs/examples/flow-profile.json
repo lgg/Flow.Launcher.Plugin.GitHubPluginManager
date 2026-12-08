@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "name": "Example Flow Launcher setup",
+  "plugins": [
+    {
+      "key": "web-search",
+      "name": "Web Searches",
+      "source": "builtin",
+      "id": "565B73353DBF4806919830B9202EE3BF",
+      "enabled": true
+    },
+    {
+      "key": "runner",
+      "name": "Runner Reborn",
+      "source": "github",
+      "id": "B84A2F8D94C7428FADB32642E1805B61",
+      "repository": "lgg/flow.launcher.plugin.runner.reborn",
+      "version": "latest",
+      "management": "managed",
+      "enabled": true,
+      "actionKeywords": [
+        "r"
+      ]
+    },
+    {
+      "key": "window-manager",
+      "name": "Window Manager",
+      "source": "github",
+      "id": "d13e69b5-048a-4dce-a950-cbdd5f61f3be",
+      "repository": "lgg/flow.launcher.plugin.windowmanager",
+      "version": "latest",
+      "management": "managed",
+      "enabled": true,
+      "actionKeywords": [
+        "wm"
+      ]
+    },
+    {
+      "key": "watch-manager",
+      "name": "GitHub Plugin Manager",
+      "source": "github",
+      "repository": "lgg/flow.launcher.plugin.githubpluginmanager",
+      "version": "latest",
+      "management": "track",
+      "install": false
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.svg" width="100" height="100" alt="GitHub Plugin Manager logo">
   <h1>GitHub Plugin Manager</h1>
   <p><strong>Your plugins. Your sources. Your updates.</strong></p>
-  <p>A release manager for <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.<br>Install and update plugins directly from GitHub — including forks and projects outside the official store.</p>
+  <p>A plugin and portable setup manager for <a href="https://github.com/Flow-Launcher/Flow.Launcher">Flow Launcher</a>.<br>Manage GitHub releases, native Store plugins, private forks and reusable configuration profiles.</p>
   <p>
     <a href="https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/releases/latest/download/Flow.Launcher.Plugin.GitHubPluginManager.zip"><img src="https://img.shields.io/badge/DOWNLOAD-326dc5?style=for-the-badge&logo=github&logoColor=white" alt="Download latest release"></a>
   </p>
@@ -27,10 +27,13 @@
 
 | | |
 | --- | --- |
+| **Portable profiles** | Export and restore a mixed Store/GitHub setup from JSON, ZIP or a public/private GitHub repository. |
+| **Settings migration** | Select JSON settings and restore them with an offline helper, backups and rollback. |
+| **Saved profiles** | Compare desired setup with installed state, use inherited device profiles and apply reviewed changes. |
 | **Direct GitHub sources** | Track public and authorized private repositories by URL or `owner/repo`, independently of the official store. |
 | **Updates in Flow Launcher** | Check release tags, choose compatible ZIPs and update tracked plugins individually or in a batch. |
 | **Fork support** | Bind a source to the plugin's actual ID, including an explicit replacement with an equal-version fork. |
-| **Release channels** | Stable by default, optional prereleases, architecture filtering and custom filename regexes. |
+| **Release channels** | Stable by default, optional prereleases, exact release tag pins, architecture filtering and custom filename regexes. |
 | **Backups and recovery** | Save the installed package before updates; restore the previous package or recover an interrupted replacement. |
 | **Self-update** | The manager automatically tracks its own releases after installation; update it from its settings or with `ghpm self`. |
 | **GitHub authentication** | Use an encrypted personal access token for private releases and authenticated API requests. |
@@ -64,11 +67,24 @@ Private releases use the GitHub asset API, including signed download redirects w
 
 ## Visual manager
 
-Open `ghpm gui` for the dedicated manager workspace, or choose **Open manager window** in Flow Launcher **Settings → Plugins → GitHub Plugin Manager**. Search and filter installed plugins, inspect GitHub releases, import verified sources, update or restore packages. Authentication, notifications and backups are in the separate Settings view.
+Open `ghpm gui` for the dedicated manager workspace, or choose **Open manager window** in Flow Launcher **Settings → Plugins → GitHub Plugin Manager**. Search and filter installed plugins, inspect GitHub releases, import verified sources, update or restore packages. The Profiles view handles export, import, comparison and saved profile references. Authentication, notifications and backups are in the separate Settings view.
 
 Use `ghpm list` for explicit installed/bound, bind-required and unknown states. `ghpm bind owner/repo` verifies a release ZIP against a loaded plugin ID and links it without installing or updating anything.
 
 The native Plugins list can display `[Tracked by GitHub Plugin Manager]` or `[Managed by GitHub Plugin Manager]` on the description. This is a reversible in-memory annotation, not a change to the plugin's version or manifest. Existing sources can be adopted without reinstalling: use `ghpm adopt owner/repo` or Take under management in the window. An exact release match is verified; a different installed build is marked adopted and unverified. The Managed filter includes both. Reopen Flow Launcher settings or restart if an already-rendered card does not refresh.
+
+## Portable setup profiles
+
+Move a setup to a fresh Flow Launcher installation:
+
+1. On the old device, run `ghpm export`, select plugins and optionally individual settings files, and save a JSON or portable ZIP.
+2. On the new device, install this manager and authorize private repositories if needed.
+3. Open `ghpm profile`, select the local file or enter a GitHub profile reference such as `owner/repo@main:flow-profile.json`, and compare.
+4. Apply selected actions; restart and resume to finish preferences. Restore selected settings offline when instructed.
+
+Profiles preserve native Store sources separately from GitHub bindings and never remove extra plugins automatically. A portable ZIP can be extracted into a private GitHub repository for reuse. Profiles are read-only on GitHub; export is local.
+
+See [Portable profiles](docs/profiles.md), the [JSON schema](docs/profile.schema.json) and [example](docs/examples/flow-profile.json). Windows x64/Arm64 offline helpers are packaged with the release; settings restoration requires Flow Launcher to be closed. Review imported commands, local paths and possible sensitive values before using or sharing a profile.
 
 ## Getting started
 
@@ -106,6 +122,10 @@ Review release results, select individual updates or prepare all eligible update
 | --- | --- |
 | `ghpm` | Open the command menu |
 | `ghpm gui` | Open the visual manager |
+| `ghpm profile` / `ghpm export` | Import/compare or export a portable setup |
+| `ghpm profile check` / `ghpm profile resume` | Re-read the current source or resume a saved application |
+| `ghpm version owner/repo TAG` | Pin a release tag (use latest to clear) |
+| `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build without reinstalling |
 | `ghpm installed` / `ghpm forks` | Browse installed plugins / detected GitHub forks |
 | `ghpm untracked` / `ghpm import all` | Find and import existing sources |
 | `ghpm self` | Check and update this manager |
@@ -123,6 +143,7 @@ See the [complete command reference](docs/usage.md#commands) for installation, f
 
 ## Documentation
 
+- [Portable profiles and settings migration](docs/profiles.md)
 - [Usage and commands](docs/usage.md)
 - [Fork replacement, backups and recovery](docs/usage.md#forks-and-recovery)
 - [Security and limitations](docs/usage.md#security-and-limitations)

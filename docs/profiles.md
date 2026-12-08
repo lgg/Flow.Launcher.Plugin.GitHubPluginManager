@@ -1,0 +1,65 @@
+# Portable profiles
+
+A profile is desired plugin configuration, not a backup of Flow Launcher's executable or its entire user data directory. Export a setup, edit it if needed, and restore it from a local JSON or ZIP, or a public/private GitHub repository.
+
+## Quick start
+
+1. On the source machine, open `ghpm export`. Choose **Read current setup** if needed, select entries and optionally choose individual JSON configuration files for supported plugins.
+2. Save JSON (plugins and preferences only) or a portable ZIP (selected settings included). To host a ZIP profile on GitHub, extract its contents into the repository; the root is `flow-profile.json`. Do not upload backups, credentials or other application data.
+3. On the destination machine, install GitHub Plugin Manager. Configure a PAT if private repositories are required.
+4. Open **Profiles → Import / compare** with `ghpm profile`. Browse a local file or paste a GitHub reference, then **Load and compare**. Inspect the action and source for each plugin. Select only desired changes.
+5. Apply selected actions. Restart Flow Launcher when packages have been staged, then **Resume last profile** or compare the saved profile again. Completed installations are not repeated. Conflicts, unsupported plugins and failures remain visible.
+6. Apply keyword changes on loaded plugins. For selected settings and enable/disable changes, use **Inspect settings** and **Restore settings offline**. Exit Flow Launcher (not Restart), leave it closed until the helper reports completion, then reopen. Compare again.
+
+## Profile sources
+
+| Reference | Meaning |
+| --- | --- |
+| Local absolute path | JSON file or ZIP containing flow-profile.json |
+| owner/repo | Default branch, flow-profile.json |
+| owner/repo@feature/setup:profiles/desktop.json | Explicit ref and path; preferred for slash-containing branch names |
+| https://github.com/owner/repo/blob/main/flow-profile.json | GitHub file URL |
+
+GitHub profiles resolve a commit and read regular files through its pinned Git tree and blobs (Contents: Read permission). Links/submodules, truncated trees, invalid hashes and oversized inputs are rejected. No writes to GitHub. Private profile and plugin repositories must be authorized separately by the PAT.
+
+## Format
+
+See the [JSON schema](profile.schema.json) and [example](examples/flow-profile.json). Runtime checks are stricter than JSON Schema (cross-entry ID/repository uniqueness, safe paths, file hashes, release regex and adapter constraints).
+
+- `schemaVersion: 1`, `name`, `plugins` are required. Each entry has a stable `key`, display `name`, source and actual plugin ID. GitHub track-only entries may omit ID and use `install: false`.
+- `store`: install/update from the native catalog by exact ID. Explicit numeric Store versions must be available in the catalog or already installed. No replacement of a bound GitHub fork.
+- `github`: normalized repository, `version: "latest"` or exact release tag, optional prerelease/assetPattern, and management intent (track, bind, managed). Tag pins persist in the manager; change via `ghpm version owner/repo latest` or source settings. Actual package ID and version are validated. Numeric tags must agree with the manifest for explicit pins.
+- `builtin`: preferences only, never install. `manual`: unsupported/unconfirmed source, no mutation.
+- `enabled`, `actionKeywords`: optional; missing means leave unchanged. Shared keyword conflicts are surfaced rather than silently reassigned. Plugins owning their own keyword panel use plugin settings instead.
+- `settings`: an array of objects with relative `path` (bundle member), relative `target` (within the plugin settings directory), and SHA-256 `sha256`. `settingsMode` is none, settings or custom. `settingsVersion` records the originating plugin version; major mismatches are blocked.
+
+## Device overrides
+
+Use an `extends` array of relative profile paths. Parents are loaded in listed order, then the current file. A later entry with the same exact plugin identity replaces the complete earlier entry; it does not merge individual settings properties. For an unbound track-only source, the key is its identity. The result is checked for duplicate IDs, repositories and keys. Cycles, excessive depth and traversal are rejected. Paths are relative to the file declaring them; keep common profiles in the same folder as device profiles or below it. For example:
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "Laptop",
+  "extends": ["base.json"],
+  "plugins": []
+}
+```
+
+Add complete device-specific entries to override local paths or monitor layouts. The manager does not invent drive letters or monitor IDs.
+
+## Settings migration
+
+Only explicitly selected JSON files are portable. The actual metadata settings directory is resolved by plugin ID. The manager's own state, tokens, backups, logs, caches, histories, binary files and obvious credential fields are excluded; automated secret detection is not exhaustive. Inspect files before uploading to a private or public repository.
+
+Custom mode validates known settings formats for Runner Reborn (commands), Window Manager (recognized percentage settings), and built-in Web Search (HTTP(S) search templates without custom icon payloads). Other schemas use explicit generic JSON settings mode after review. Commands are never executed by the manager; review paths, arguments, administrator flags and monitor preferences before using the restored plugins. A generic JSON file may have additional plugin-specific behavior.
+
+The Windows x64/Arm64 offline helper is shipped with the plugin. It checks that Flow Launcher is closed, backs up originals, checks hashes and current state, stages atomic file replacements and patches only selected Disabled values in the known host settings structure. It refuses incompatible host schema, links, manager-owned paths and changes after preview. Keep Flow closed until completion. If interrupted, **Resume offline restore** rechecks the staged transaction. **Rollback offline restore** restores original files only when no newer changes would be overwritten. Backups and journals stay local. The helper is not a background sync service and does not run imported commands.
+
+## Saved profiles and drift
+
+Save a named location in **Saved profiles**, then compare it explicitly. The workspace records the last compared revision and a successfully satisfied applied revision. GitHub revisions are commit SHAs; local revisions are content hashes. Re-reading the source fetches a new revision. Comparing a loaded bundle keeps that exact snapshot. Profiles absent from the current configuration never trigger uninstallation. Equal/older fork replacement remains an explicit operation outside profile apply.
+
+## Limits
+
+Profiles do not synchronize Flow's entire configuration, themes, history, credentials, executable files or arbitrary plugin databases. Native catalog availability and plugin package compatibility depend on Flow Launcher and the source. Store versions not in the current catalog are not downloaded from guessed URLs. Unknown/external plugin identities require manual review. A known GitHub binding controls this manager, not Flow's independent native update policy. No automatic bidirectional or unattended sync.

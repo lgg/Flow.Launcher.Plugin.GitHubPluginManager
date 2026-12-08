@@ -121,13 +121,19 @@ public partial class ProfilesPanel : UserControl
         foreach(var setting in settings)
         {
             document.AppendLine(setting.Target).AppendLine("PROFILE:");
-            document.AppendLine(System.Text.Encoding.UTF8.GetString(loaded.Files[setting.Path])).AppendLine("LOCAL:");
+            string Preview(byte[] bytes)
+            {
+                const int limit=128*1024;
+                return System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(limit,bytes.Length)))+
+                    (bytes.Length>limit?"\n[Preview truncated; inspect the original file before approving.]":"");
+            }
+            document.AppendLine(Preview(loaded.Files[setting.Path])).AppendLine("LOCAL:");
             string? path=root==null?null:Profiles.SafeLocalPath(root,setting.Target);
             if(path!=null&&File.Exists(path))
             {
                 await using var stream=File.OpenRead(path);
                 var bytes=await Profiles.ReadBoundedAsync(stream,Profiles.MaxFile,token);
-                document.AppendLine(System.Text.Encoding.UTF8.GetString(bytes));
+                document.AppendLine(Preview(bytes));
             }else document.AppendLine("(not present)");
             document.AppendLine();
         }
@@ -241,7 +247,8 @@ public partial class ProfilesPanel : UserControl
     private sealed class PlanRow(ProfileStep step):INotifyPropertyChanged
     {
         public ProfileStep Step {get;}=step;
-        public bool Selected {get;set;}=step.Allowed;
+        private bool selected=step.Allowed;
+        public bool Selected {get=>selected;set{selected=value&&Step.Allowed;PropertyChanged?.Invoke(this,new(nameof(Selected)));}}
         public string Name=>Step.Plugin.Name;
         public string Action=>Step.Action;
         public string Detail=>Step.Detail;

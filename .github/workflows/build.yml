@@ -49,6 +49,11 @@ jobs:
           [xml]$xml = Get-Content $project -Raw
           $nodes = $xml.SelectNodes('/Project/PropertyGroup/Version')
           if ($nodes.Count -ne 1 -or $nodes[0].InnerText.Trim() -cne $version) { throw 'Project/manifest version mismatch' }
+          foreach ($component in @('src/Core/Core.csproj','src/ProfileRestore/ProfileRestore.csproj')) {
+            [xml]$componentXml = Get-Content $component -Raw
+            $componentVersion = $componentXml.SelectNodes('/Project/PropertyGroup/Version')
+            if ($componentVersion.Count -ne 1 -or $componentVersion[0].InnerText.Trim() -cne $version) { throw "Version mismatch: $component" }
+          }
           dotnet publish $project -c Release --no-build -o package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($rid in @('win-x64','win-arm64')) {
@@ -67,9 +72,10 @@ jobs:
           Compress-Archive -Path 'package/*' -DestinationPath $zip -Force
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
           try {
-            foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll')) {
+            foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll','Restore/win-x64/GitHubPluginManager.ProfileRestore.exe','Restore/win-arm64/GitHubPluginManager.ProfileRestore.exe')) {
               if (-not $archive.GetEntry($entry)) { throw "Missing archive entry: $entry" }
             }
+            if ((Get-Item $zip).Length -gt 256MB) { throw 'Package exceeds manager archive limit' }
           } finally { $archive.Dispose() }
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path -Leaf $zip)" | Set-Content "output/SHA256SUMS.txt"

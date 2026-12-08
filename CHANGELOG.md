@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+
+- Portable JSON and ZIP profiles for mixed native Store and GitHub setups, including tracked sources, explicit management intent and release tag pins.
+- Public/private GitHub profile inputs pinned to a Git commit, bounded file validation and profile inheritance for device overrides.
+- Profiles workspace with import/comparison, selected apply, saved references, export, progress and resumable application.
+- Exact plugin ID and actual package version validation; preserve existing source bindings and never remove or downgrade automatically.
+- Selected JSON settings migration, validated adapters for Runner Reborn, Window Manager and Web Search, keyword review, and offline enabled-state/settings restore with backup, resume and rollback.
+- Regression tests for mixed deployment, profile parsing, private Git reads and offline transactions.
+
 ## 1.4.3
 
 - Classify loaded plugins individually: Built-in, External, Duplicate ID, Linked directory, Invalid ID or Unavailable; never conflate restrictions.

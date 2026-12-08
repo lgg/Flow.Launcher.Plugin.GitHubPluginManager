@@ -120,6 +120,7 @@ public static class OfflineSettings
             if(!EqualHash(actual,change.DesiredHash))throw new InvalidOperationException("Settings changed during rollback.");
             if(change.OriginalHash==null)File.Delete(target);else Atomic(target,Read(Local("backup/"+i+".json"),max));
         }
+        ensureHostStopped();
         WriteJson(statePath,tx with{Status="rolled back"});
         return new("Rolled back","Original settings restored. Backups retained.");
     }
