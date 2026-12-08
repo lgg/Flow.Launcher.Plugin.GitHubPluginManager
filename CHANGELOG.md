@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.9
+
+- Separate computed verification presentation from release-review input identity so discovering a changed package does not invalidate its own review.
+- Keep release-policy commands independent of installed-file checks, avoid full label refreshes after policy changes, and move review preparation off the launcher thread.
+- Persist an explicit diagnostic policy for new backups; omit bounded runtime logs while preserving known package members and manifest-declared executable/icon files. Legacy backups retain exact comparison semantics.
+- List corrupt native recovery journals as separate diagnostics without hiding valid operations or modifying damaged journals.
+- Clarify archive verification comments and add focused core/host regressions for these scenarios.
+
 ## 1.5.8
 
 - Persist original-backup recovery intent for GitHub and native Store updates before installation; resume in the saved direction and verify the original after restart.

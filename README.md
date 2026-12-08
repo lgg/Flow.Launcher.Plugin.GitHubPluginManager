@@ -65,6 +65,8 @@ Open the manager with:
 ghpm gui
 ```
 
+Release-policy commands read saved source settings without scanning plugin payloads. Release reviews run asynchronously and update the open launcher when complete.
+
 The manager contains three workspaces: **Plugins** for inventory and release actions, **Profiles** for portable setups, and **Settings** for authentication, notifications and backups. It follows Flow Launcher's light and dark themes. A newly created window opens on the monitor containing the cursor.
 
 To track a GitHub plugin, enter its repository URL or `owner/repo`:
@@ -180,7 +182,7 @@ For all commands, options and recovery steps, see the [usage guide](docs/usage.m
 ## Safety and limitations
 
 - Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. Verification of installed release files rejects unexpected payloads; only bounded, non-binary UTF-8 diagnostic logs directly under `logs/` may be excluded. These checks do not prove that plugin code is trustworthy.
-- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks staged files and retains all installation, update, replacement and rollback journals until the desired package is loaded and any conflicting original directory is gone after restart. Choosing original recovery persists that direction before installing the backup.
+- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks staged files and retains all installation, update, replacement and rollback journals until the desired package is loaded and any conflicting original directory is gone after restart. Choosing original recovery persists that direction before installing the backup. New package backups omit narrowly identified runtime diagnostic logs, not known release members or manifest-declared executable/icon files.
 - Verified package status is rechecked against the saved ZIP. Display checks can reuse recent verification evidence (up to 30 seconds, with a working filesystem watcher and unchanged file stamps), while operations always verify package hashes. Flow's existing native description bindings may still need reopening.
 - The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
 - GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
