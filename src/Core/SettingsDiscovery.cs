@@ -17,7 +17,7 @@ public sealed record SettingsScan(string? Directory,SettingsCandidate[] Files,st
         string status=Available>0 ? included>0?$"Included ({included}/{Available})":$"Available ({Available})":
             Restricted||Blocked>0?"Restricted":Problem!=null?"Unavailable":"None";
         if(Available>0&&Blocked>0)status+=$" · {Blocked} restricted";
-        if(Problem!=null&&Available>0)status+=" · partial scan";
+        if(Problem!=null&&(Available>0||Blocked>0))status+=" · partial scan";
         return status;
     }
 }
@@ -38,7 +38,8 @@ public static class SettingsDiscovery
         {
             token.ThrowIfCancellationRequested();
             root=Path.GetFullPath(root);
-            Profiles.SafeLocalPath(root,"Settings.json");
+            string parent=Path.GetDirectoryName(root)??throw new InvalidDataException("A drive root is not a plugin settings directory.");
+            Profiles.SafeLocalPath(parent,Path.GetFileName(root));
             FileAttributes attrs;
             try { attrs=File.GetAttributes(root); }
             catch(FileNotFoundException){return new(root,[]);}

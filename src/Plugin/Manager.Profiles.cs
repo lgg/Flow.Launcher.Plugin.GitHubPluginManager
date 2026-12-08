@@ -133,9 +133,15 @@ internal sealed partial class Manager
             if(Modified(id))return (null,"Restart Flow Launcher before reading settings.",false);
             if(!BuiltInIds.Contains(plugin.ID)&&!IsUserPlugin(plugin))return (null,"External or unsupported plugin location.",true);
             if(string.IsNullOrWhiteSpace(plugin.PluginSettingsDirectoryPath))return (null,"Host did not expose a settings directory.",false);
+            if(!Path.IsPathFullyQualified(plugin.PluginSettingsDirectoryPath))
+                return (null,"Host settings path is not absolute.",true);
             var root=Path.GetFullPath(Path.Combine(api.GetDataDirectory(),"Settings","Plugins"));
-            string relative=Path.GetRelativePath(root,Path.GetFullPath(plugin.PluginSettingsDirectoryPath));
+            string directory=Path.TrimEndingDirectorySeparator(Path.GetFullPath(plugin.PluginSettingsDirectoryPath));
+            string relative=Path.GetRelativePath(root,directory);
             if(!Packages.SafeComponent(relative))return (null,"Settings directory is outside the supported host root.",true);
+            if(relative.Contains("GitHubPluginManager",StringComparison.OrdinalIgnoreCase)||
+                string.Equals(directory,Path.GetDirectoryName(profileRoot),StringComparison.OrdinalIgnoreCase))
+                return (null,"Manager-owned settings directory is excluded.",true);
             return (Profiles.SafeLocalPath(root,relative),null,false);
         }
         catch(InvalidDataException ex){return (null,ex.Message,true);}

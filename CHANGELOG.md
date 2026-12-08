@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1
+
+- Automatically discover eligible plugin settings from the host-provided directory, with Available, Included, None, Restricted and Unavailable states.
+- Add bulk inclusion, individual file checkboxes, folder location/opening and selected-file previews; retain unchanged selections across rescans.
+- Detect custom adapters automatically, accept UTF-8 BOM settings, reject linked, oversized, sensitive and history data, and revalidate hashes before export.
+- Allow explicitly selected settings for already installed manual-source plugins without installing or updating their binaries.
+- Add discovery, stale-file, directory identity and WPF regression coverage.
+
 ## 1.5.0
 
 - Portable JSON and ZIP profiles for mixed native Store and GitHub setups, including tracked sources, explicit management intent and release tag pins.

@@ -194,6 +194,19 @@ public static class Profiles
             {
                 if (new[]{"password","secret","apikey","api_key","accesstoken","access_token","refreshtoken","refresh_token","credential","authorization","token"}.Any(k => p.Name.Contains(k,StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException("Settings contain a possible credential field; exclude this file.");
+                // History embedded in an otherwise ordinary Settings.json is not portable either.
+                string field=p.Name.Replace("_","").Replace("-","").ToLowerInvariant();
+                if(field is "history" or "clipboardhistory" or "searchhistory" or "queryhistory" or "commandhistory" or "recentfiles")
+                {
+                    bool populated=p.Value.ValueKind switch
+                    {
+                        JsonValueKind.Array=>p.Value.GetArrayLength()>0,
+                        JsonValueKind.Object=>p.Value.EnumerateObject().Any(),
+                        JsonValueKind.String=>!string.IsNullOrWhiteSpace(p.Value.GetString()),
+                        _=>false
+                    };
+                    if(populated)throw new InvalidDataException("Settings contain a possible private history field; exclude this file.");
+                }
                 ScanSecrets(p.Value);
             }
         }

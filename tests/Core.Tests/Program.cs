@@ -171,10 +171,11 @@ try
     File.WriteAllText(Path.Combine(discoveryRoot,"credentials.json"),"{\"value\":1}");
     File.WriteAllText(Path.Combine(discoveryRoot,"SecretsInConfig.json"),"{\"password\":\"secret\"}");
     File.WriteAllText(Path.Combine(discoveryRoot,"History.json"),"[]");
+    File.WriteAllText(Path.Combine(discoveryRoot,"Mixed.json"),"{\"ClipboardHistory\":[\"private\"]}");
     File.WriteAllText(Path.Combine(discoveryRoot,"Broken.json"),"{");
     File.WriteAllText(Path.Combine(discoveryRoot,"plugin.dll"),"not a settings file");
     var discovery=await SettingsDiscovery.ScanAsync(discoveryRoot,settingsProfile.Plugins[0],default);
-    Check(discovery.Available==2&&discovery.Blocked==5&&discovery.Summary(0)=="Available (2) · 5 restricted","discover safe JSON and report restricted files");
+    Check(discovery.Available==2&&discovery.Blocked==6&&discovery.Summary(0)=="Available (2) · 6 restricted","discover safe JSON and report restricted files");
     Check(discovery.Files.Single(f=>f.Target=="Settings.json").CustomAdapter,"recognized custom adapter including UTF-8 BOM");
     Check(SettingsDiscovery.Mode(discovery.Files.Where(f=>f.Allowed))=="settings"&&
         SettingsDiscovery.Mode(discovery.Files.Where(f=>f.CustomAdapter))=="custom","auto adapter only when all selected files match");
@@ -187,6 +188,13 @@ try
         catch(OperationCanceledException){cancelledObserved=true;}
         Check(cancelledObserved,"settings scan cancellation");
     }
+    var manySettings=PathFor("many-settings");
+    Directory.CreateDirectory(manySettings);
+    for(int i=0;i<35;i++)File.WriteAllText(Path.Combine(manySettings,$"Config{i}.json"),"{}");
+    var manySettingsScan=await SettingsDiscovery.ScanAsync(manySettings,settingsProfile.Plugins[0],default);
+    Check(manySettingsScan.Available==35&&manySettingsScan.Problem==null,"discovery is not limited to 30 selectable files or 16 small files");
+    Check(new SettingsScan(null,[],"Not installed").Summary(0)=="Unavailable"&&
+        new SettingsScan(null,[],"Excluded",true).Summary(0)=="Restricted","availability status distinguishes inaccessible and excluded paths");
     var settingsBundle=new LoadedProfile(settingsProfile,new Dictionary<string,byte[]>{{settingRef.Path,settingData}},"fixture");
     Profiles.Export(PathFor("settings-profile.zip"),settingsBundle);
     var restoredBundle=await Profiles.LoadLocalAsync(PathFor("settings-profile.zip"),default);

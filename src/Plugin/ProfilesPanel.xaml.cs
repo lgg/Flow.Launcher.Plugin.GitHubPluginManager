@@ -28,6 +28,11 @@ public partial class ProfilesPanel : UserControl
         this.manager=manager; this.api=api;
         InitializeComponent();
         PlanRows.ItemsSource=plan; ExportRows.ItemsSource=export;
+        Views.SelectionChanged+=(_,e)=>
+        {
+            if(ReferenceEquals(e.Source,Views)&&Views.SelectedIndex==1&&!exportScanned&&active==null)
+                Run(ReadExport);
+        };
         try { RefreshSaved(); } catch(Exception ex) { Status.Text=ex.Message; }
         Unloaded+=(_,_)=>active?.Cancel();
     }
@@ -304,6 +309,8 @@ public partial class ProfilesPanel : UserControl
         CommitExportSelection();
         var rows=export.Where(x=>x.Selected).ToArray();
         if(rows.Length==0)throw new InvalidOperationException("Choose entries to export.");
+        if(!exportScanned&&rows.Any(r=>r.Scan==null))
+            throw new InvalidOperationException("Complete the settings scan or read current setup again before exporting.");
         if(rows.SelectMany(r=>r.Settings).Sum(f=>f.Size)>Profiles.MaxTotal-Profiles.MaxJson)
             throw new InvalidOperationException("Selected settings exceed the portable bundle size budget.");
         var selected=new List<ProfilePlugin>();
@@ -370,7 +377,8 @@ public partial class ProfilesPanel : UserControl
         public SettingsScan? Scan{get;private set;}
         public SettingsCandidate[] Settings{get;private set;}=[];
         public string SettingsSummary=>Scan==null?"Not scanned":Scan.Summary(Settings.Length)+
-            (SettingsDiscovery.Mode(Settings)=="custom"?" · custom adapter":"");
+            (SettingsDiscovery.Mode(Settings)=="custom"?" · custom adapter":
+                Settings.Length==0&&Scan.Files.Any(f=>f.Allowed&&f.CustomAdapter)?" · adapter available":"");
         public string SettingsDetail=>Scan==null?"Settings not scanned.":string.Join(" · ",
             new[]{Scan.Directory,Scan.Problem,Scan.Available>0?$"{Scan.Available} available, {Settings.Length} included, {Scan.Blocked} restricted":Scan.Summary(0)}
             .Where(s=>!string.IsNullOrWhiteSpace(s)));

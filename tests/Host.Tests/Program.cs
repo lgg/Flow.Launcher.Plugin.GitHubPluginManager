@@ -114,7 +114,7 @@ try
     flow.AdditionalLoaded.Remove(duplicate);
     var settingsRoot=Path.Combine(profile,"Settings","Plugins","ActualAssemblyName");
     Directory.CreateDirectory(settingsRoot);
-    typeof(PluginMetadata).GetProperty(nameof(PluginMetadata.PluginSettingsDirectoryPath))!.SetValue(localPlugin,settingsRoot);
+    typeof(PluginMetadata).GetProperty(nameof(PluginMetadata.PluginSettingsDirectoryPath))!.SetValue(localPlugin,settingsRoot+Path.DirectorySeparatorChar);
     File.WriteAllText(Path.Combine(settingsRoot,"Settings.json"),"{\"value\":1}");
     File.WriteAllText(Path.Combine(settingsRoot,"History.json"),"[]");
     var localProfile=new ProfilePlugin("local","Local","manual",localPlugin.ID,SettingsVersion:"1.0.0");

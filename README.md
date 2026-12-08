@@ -28,7 +28,7 @@
 | | |
 | --- | --- |
 | **Portable profiles** | Export and restore a mixed Store/GitHub setup from JSON, ZIP or a public/private GitHub repository. |
-| **Settings migration** | Select JSON settings and restore them with an offline helper, backups and rollback. |
+| **Settings migration** | Automatically discover eligible JSON settings, include all or choose files individually, preview them and restore offline with backups and rollback. |
 | **Saved profiles** | Compare desired setup with installed state, use inherited device profiles and apply reviewed changes. |
 | **Direct GitHub sources** | Track public and authorized private repositories by URL or `owner/repo`, independently of the official store. |
 | **Updates in Flow Launcher** | Check release tags, choose compatible ZIPs and update tracked plugins individually or in a batch. |
@@ -77,7 +77,7 @@ The native Plugins list can display `[Tracked by GitHub Plugin Manager]` or `[Ma
 
 Move a setup to a fresh Flow Launcher installation:
 
-1. On the old device, run `ghpm export`, select plugins and optionally individual settings files, and save a JSON or portable ZIP.
+1. On the old device, run `ghpm export`. The manager discovers settings from each plugin's actual directory. Choose plugins, then **Include all available settings** or **Choose settings files**; review the selection and save JSON or portable ZIP.
 2. On the new device, install this manager and authorize private repositories if needed.
 3. Open `ghpm profile`, select the local file or enter a GitHub profile reference such as `owner/repo@main:flow-profile.json`, and compare.
 4. Apply selected actions; restart and resume to finish preferences. Restore selected settings offline when instructed.

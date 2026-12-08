@@ -7,7 +7,7 @@
     <AssemblyName>GitHubPluginManager.ProfileRestore</AssemblyName>
     <PublishSingleFile>true</PublishSingleFile>
     <DebugType>none</DebugType>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../Core/Core.csproj"/></ItemGroup>
 </Project>

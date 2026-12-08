@@ -4,7 +4,7 @@ A profile is desired plugin configuration, not a backup of Flow Launcher's execu
 
 ## Quick start
 
-1. On the source machine, open `ghpm export`. Choose **Read current setup** if needed, select entries and optionally choose individual JSON configuration files for supported plugins.
+1. On the source machine, open `ghpm export`. Settings discovery runs when Export is opened; **Read current setup** rescans. Select plugins and use **Include all available settings** or **Choose settings files** for a per-file selection.
 2. Save JSON (plugins and preferences only) or a portable ZIP (selected settings included). To host a ZIP profile on GitHub, extract its contents into the repository; the root is `flow-profile.json`. Do not upload backups, credentials or other application data.
 3. On the destination machine, install GitHub Plugin Manager. Configure a PAT if private repositories are required.
 4. Open **Profiles → Import / compare** with `ghpm profile`. Browse a local file or paste a GitHub reference, then **Load and compare**. Inspect the action and source for each plugin. Select only desired changes.
@@ -50,9 +50,13 @@ Add complete device-specific entries to override local paths or monitor layouts.
 
 ## Settings migration
 
-Only explicitly selected JSON files are portable. The actual metadata settings directory is resolved by plugin ID. The manager's own state, tokens, backups, logs, caches, histories, binary files and obvious credential fields are excluded; automated secret detection is not exhaustive. Inspect files before uploading to a private or public repository.
+Settings are discovered automatically from the actual host metadata settings directory, resolved by plugin ID (not the display name). **Available (N)** means eligible files were found but none selected; **Included (N/M)** means N of M eligible files are selected. **None** means no settings files were found in an accessible or not-yet-created directory. **Restricted** means files or the source are excluded; **Unavailable** indicates the host did not expose a usable directory or the plugin is absent. Partial scans have an explicit diagnostic.
 
-Custom mode validates known settings formats for Runner Reborn (commands), Window Manager (recognized percentage settings), and built-in Web Search (HTTP(S) search templates without custom icon payloads). Other schemas use explicit generic JSON settings mode after review. Commands are never executed by the manager; review paths, arguments, administrator flags and monitor preferences before using the restored plugins. A generic JSON file may have additional plugin-specific behavior.
+Select a plugin to see its settings directory, open it in Explorer, choose individual files with checkboxes, or preview the included files. **Include all available settings** applies to included plugins only and skips restricted entries. Nothing is selected automatically. Refresh preserves only unchanged selections; a changed file must be rescanned before export. The scanner is bounded to 512 entries and 32 MiB of reads per plugin, and supports JSON files up to 2 MiB, nested at most two directories deep. Profiles allow up to 30 selected files per plugin and a 24 MiB overall bundle limit including profile metadata.
+
+The manager's own state, tokens, backups, logs, caches, histories, binary files and obvious credential or private history fields are excluded; automated secret detection is not exhaustive. Inspect files before uploading to a private or public repository. Unconfirmed/manual plugin sources can export selected settings, but they must already be installed with the same exact ID on the destination device; profiles never install or update these sources.
+
+Custom mode is selected automatically when every selected file matches a known adapter: Runner Reborn (commands), Window Manager (recognized percentage settings), or built-in Web Search (HTTP(S) search templates without custom icon payloads). Other schemas or mixed file selections use generic JSON settings mode after review. Commands are never executed by the manager; review paths, arguments, administrator flags and monitor preferences before using the restored plugins. A generic JSON file may have additional plugin-specific behavior.
 
 The Windows x64/Arm64 offline helper is shipped with the plugin. It checks that Flow Launcher is closed, backs up originals, checks hashes and current state, stages atomic file replacements and patches only selected Disabled values in the known host settings structure. It refuses incompatible host schema, links, manager-owned paths and changes after preview. Keep Flow closed until completion. If interrupted, **Resume offline restore** rechecks the staged transaction. **Rollback offline restore** restores original files only when no newer changes would be overwritten. Backups and journals stay local. The helper is not a background sync service and does not run imported commands.
 
