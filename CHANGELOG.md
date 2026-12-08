@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.7
+
+- Persist offline rollback direction before any rollback writes and refuse applying in the opposite direction after interruption.
+- Keep GitHub and native forward-update journals through restart; finalize only after verifying the loaded target and old-directory cleanup.
+- Guard replacement, rollback and backup recovery against unloaded conflicting package directories; preserve compatibility with existing journals.
+- Include relevant local host state in review validity and reuse cached release selections when rebuilding local results, including pinned releases.
+- Invalidate and refresh package verification by directory rather than rescanning every plugin on each filesystem event; scope single-source inventory reads.
+- Respect profile installation and version constraints when offering recovery of a saved native operation.
+- Model Flow's deferred deletion marker and cleanup failure in host regression tests.
+
 ## 1.5.6
 
 - Refresh open Flow Launcher result rows when release review starts, succeeds, fails or becomes stale via `IResultUpdated`, without replacing unrelated queries.

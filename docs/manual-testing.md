@@ -58,3 +58,10 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - For a native Store profile, exercise the same clean/partial update failure, restart, resume and backup recovery. Ensure no GitHub binding is created and neither recovery mode clears a journal while conflicting directories remain.
 - Change a verified installed DLL and verify the status is invalidated even before an explicit label rescan. Reopen the native Plugins window if its description binding has not refreshed.
 - Change a settings file after a staged replacement. Confirm readback detects the conflict, preserves the external change and does not mark the journal complete. Flow reads initial settings before its mutex; keep the host closed for the entire transaction.
+
+## Restart and local cache regression cases
+
+- Interrupt a multi-file offline rollback after the first file is restored. Apply must refuse the interrupted rollback; running rollback again completes it without overwriting conflicting external changes.
+- Simulate Flow marking the old package for deletion (`NeedDelete.txt`) but failing to remove it at startup. Verify the journal remains pending for GitHub and native updates, and that replacement/rollback refuse an unloaded conflicting directory. After cleanup and restart, verify the journal finalizes.
+- Change loaded plugin metadata without editing tracked sources. A single-source review offers Refresh local results and reuses a still-valid GitHub response; Check again forces a network refresh. Changes in unrelated package folders must not trigger verification of all tracked packages.
+- Compare a profile that forbids installation or pins a different version while a native operation is pending. Recovery is not a profile action until its constraints are satisfied.
