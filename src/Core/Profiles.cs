@@ -180,8 +180,12 @@ public static class Profiles
             throw new InvalidDataException("Name suggests private history or clipboard data; not exported.");
         if(parts.Any(s=>s.Contains("cache",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Cache data is not portable.");
-        if(parts.Any(s=>new[]{"archive","backup","journal","sources.json","profiles.json"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
-            throw new InvalidDataException("Backup, archive or internal state is not portable.");
+        if(parts.Any(s=>s.Contains("backup",StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Backup copy; not required for migration of current settings.");
+        if(parts.Any(s=>s.Contains("archive",StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Archive data is not required for portable settings.");
+        if(parts.Any(s=>new[]{"journal","sources.json","profiles.json"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidDataException("Internal state or operation journal is not portable.");
         if(parts.Any(s=>s.Equals("logs",StringComparison.OrdinalIgnoreCase)||s.Equals("log",StringComparison.OrdinalIgnoreCase)||
             s.Equals("logs.json",StringComparison.OrdinalIgnoreCase)||s.Equals("log.json",StringComparison.OrdinalIgnoreCase)||
             s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))

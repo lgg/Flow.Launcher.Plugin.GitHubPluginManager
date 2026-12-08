@@ -167,6 +167,16 @@ public sealed class StateStore
     { lock(gate) return new(state.Watch,state.ShowLabels); }
     public void SetPortablePreferences(PortableAssets.ManagerPreferences preferences)
     { lock(gate) Save(state with { Watch=preferences.Watch,ShowLabels=preferences.ShowLabels }); }
+    public bool TrySetPortablePreferences(PortableAssets.ManagerPreferences preferences,string expectedHash)
+    {
+        lock(gate)
+        {
+            var current=PortableAssets.SerializePreferences(new(state.Watch,state.ShowLabels));
+            if(!Profiles.Hash(current).Equals(expectedHash,StringComparison.OrdinalIgnoreCase))return false;
+            Save(state with { Watch=preferences.Watch,ShowLabels=preferences.ShowLabels });
+            return true;
+        }
+    }
     public void SetLabels(bool enabled) { lock (gate) Save(state with { ShowLabels = enabled }); }
     public void SetWatch(bool enabled) { lock (gate) Save(state with { Watch = enabled }); }
     public void Put(Source source)

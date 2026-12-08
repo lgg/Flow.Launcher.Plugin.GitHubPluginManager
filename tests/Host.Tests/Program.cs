@@ -150,13 +150,26 @@ try
     var selfSetting=selfRead.Setting with{Sha256=Profiles.Hash(changedPrefs)};
     var selfProfile=new PortableProfile(1,"Manager settings",[selfEntry with{Settings=[selfSetting],SettingsMode="custom"}]);
     var selfPlan=await manager.PlanProfile(selfProfile,default);
-    Check(selfPlan.Single().Action=="Review manager settings","manager preferences have an explicit apply action");
+    var selfAction=selfPlan.Single(s=>s.Plugin.Key==selfEntry.Key);
+    Check(selfAction.Action=="Review manager settings"&&selfAction.Allowed&&
+        selfPlan.Where(s=>s.Plugin.Key!=selfEntry.Key).All(s=>s.Action=="Keep"&&!s.Allowed),
+        "manager preferences have an explicit apply action while unrelated installed plugins are kept");
     var selfBundle=new LoadedProfile(selfProfile,new Dictionary<string,byte[]>{{selfSetting.Path,changedPrefs}},"manager-fixture");
-    var selfResult=await manager.ApplyProfile(selfBundle,selfPlan,_=>{},default);
+    var driftPrefs=new PortableAssets.ManagerPreferences(!selfPrefs.Watch,selfPrefs.ShowLabels);
+    manager.Store.SetPortablePreferences(driftPrefs);
+    var driftResult=await manager.ApplyProfile(selfBundle,[selfAction],_=>{},default);
+    Check(driftResult.Single().Status=="Review"&&manager.Store.PortablePreferences()==driftPrefs,
+        "changed manager preferences require another comparison");
+    manager.Store.SetPortablePreferences(selfPrefs);
+    var selfResult=await manager.ApplyProfile(selfBundle,[selfAction],_=>{},default);
     Check(selfResult.Single().Status=="Applied"&&manager.Store.PortablePreferences()==new PortableAssets.ManagerPreferences(!selfPrefs.Watch,!selfPrefs.ShowLabels)&&
         manager.Store.Snapshot().SequenceEqual(sourceSnapshot),"manager preference apply does not alter source state");
-    Check((await manager.PlanProfile(selfProfile,default)).Single().Action=="Skip","manager preferences idempotent");
+    Check((await manager.PlanProfile(selfProfile,default)).Single(s=>s.Plugin.Key==selfEntry.Key).Action=="Skip","manager preferences idempotent");
     manager.Store.SetPortablePreferences(selfPrefs);
+    var actualSelf=manager.ExportProfile().Plugins.Single(s=>s.Id==Manager.SelfId);
+    Check(actualSelf.Source=="github"&&actualSelf.Repository==Manager.SelfRepo&&
+        (await manager.DiscoverProfileSettings(actualSelf,default)).Files.Single().IsGenerated,
+        "actual exported manager entry discovers its generated preferences");
     flow.AdditionalLoaded.Clear();
     await Reject(() => manager.RunChecked(() => throw new InvalidOperationException("fixture error")),"workspace receives mutation failures");
     await Reject(() => manager.Remove(Manager.SelfRepo),"self source cannot be untracked");

@@ -276,7 +276,7 @@ internal sealed partial class Manager
         if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase) ||
             entry.Source=="github" && string.Equals(entry.Repository,SelfRepo,StringComparison.OrdinalIgnoreCase))
         {
-            if(string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase)&&entry.Source=="github"&&
+            if(string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase)&&PortableAssets.IsManager(entry.Id)&&entry.Source=="github"&&
                 string.Equals(entry.Repository,SelfRepo,StringComparison.OrdinalIgnoreCase)&&
                 entry.Settings is {Length:1}&&PortableAssets.IsManagerPreferences(entry.Id,entry.Settings[0].Target))
             {
@@ -459,7 +459,12 @@ internal sealed partial class Manager
                     SettingsAdapters.Validate(entry,setting,bytes);
                     var desired=PortableAssets.ParsePreferences(bytes);
                     token.ThrowIfCancellationRequested();
-                    Store.SetPortablePreferences(desired);
+                    if(step.OriginalSettings==null||!step.OriginalSettings.TryGetValue(PortableAssets.ManagerTarget,out var expectedHash)||
+                        expectedHash==null||!Store.TrySetPortablePreferences(desired,expectedHash))
+                    {
+                        Record(new(entry.Key,action,"Review","Manager preferences changed after preview; compare again."));
+                        continue;
+                    }
                     detail=null;
                 }
                 else detail=await ExecuteProfileStep(step,token);
