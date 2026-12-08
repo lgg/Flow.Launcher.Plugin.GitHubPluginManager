@@ -14,7 +14,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     public Task InitAsync(PluginInitContext ctx)
     {
         context = ctx;
-        try { manager = new Manager(ctx); manager.StartWatch(); }
+        try { manager = new Manager(ctx); manager.StartWatch(); _ = manager.RefreshLabelsSafe(); }
         catch (Exception ex)
         {
             startupError = ex.Message;
@@ -40,14 +40,26 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            if (tail.Length > 0 && command is not ("list" or "asset" or "prerelease"))
+            if (tail.Length > 0 && command is not ("list" or "installed" or "forks" or "untracked" or "asset" or "prerelease"))
                 return [Info("Unexpected arguments", "Type ghpm help to see the command syntax.")];
-            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help"))
+            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui"))
                 return [Info("Unexpected arguments", "This command does not accept a repository.")];
             switch (command)
             {
                 case "":
                     return Menu(keyword, "");
+                case "gui":
+                    return [new Result { Title = "Open GitHub Plugin Manager", SubTitle = "Installed plugins, sources, updates and settings", IcoPath = Icon, Score = 100,
+                        Action = _ => { manager.OpenManagerWindow(); return true; } }];
+                case "installed":
+                case "forks":
+                case "untracked":
+                    return await InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),token);
+                case "import":
+                    if (arg.Equals("all",StringComparison.OrdinalIgnoreCase))
+                        return [Run("Import all verified GitHub candidates", "Review sources and confirm. Checks package IDs without installing files.", manager.ImportAll)];
+                    if (arg.Length == 0) return await InventoryResults(keyword,"untracked","",token);
+                    return await ImportResults(keyword,Repositories.Parse(arg),token);
                 case "add":
                     if (arg.Length == 0) return [Info("Add a GitHub repository", "Type ghpm add owner/repo or a GitHub repository URL.")];
                     string repo = Repositories.Parse(arg);
@@ -134,6 +146,11 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     {
         var rows = new (string Command, string Title, string Description)[]
         {
+            ("gui", "Open manager window", "Manage all installed plugins and sources visually."),
+            ("installed", "Installed plugins", "Inventory all local plugins."),
+            ("forks", "Detected GitHub forks", "Check repository metadata on GitHub."),
+            ("untracked", "Untracked plugins", "Discover local GitHub source candidates."),
+            ("import all", "Import all candidates", "Verify package identities and explicitly approve sources."),
             ("add ", "Add repository", "Track a public or authorized private GitHub repository."),
             ("list", "Tracked sources", "Browse tracked repositories and manage their settings."),
             ("self", "Update GitHub Plugin Manager", "Check and install a newer version of this manager."),
@@ -156,6 +173,38 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                                       x.Title.Contains(filter, StringComparison.OrdinalIgnoreCase))
             .Select(x => Navigate(keyword, x.Title, x.Description, x.Command)).ToList();
         return results.Count > 0 ? results : [Info("Unknown command", "Type ghpm help for available commands.")];
+    }
+
+    private async Task<List<Result>> InventoryResults(string keyword,string mode,string filter,CancellationToken token)
+    {
+        var rows = mode == "forks" ? await manager!.Discover(false,token) : manager!.LocalInventory();
+        var results = rows.Where(r => (mode != "forks" || r.Identity?.Fork == true) &&
+            (mode != "untracked" || r.UserPlugin && r.Source?.PluginId == null) &&
+            (r.Name.Contains(filter,StringComparison.OrdinalIgnoreCase) || r.Repository.Contains(filter,StringComparison.OrdinalIgnoreCase)))
+            .Select(r =>
+            {
+                string detail = r.Version + " · " + r.Status + " · " + r.Repository +
+                    (r.Identity?.Fork == true ? " · " + r.Kind : "");
+                if (r.Repo == null || !r.UserPlugin) return Info(r.Name,detail);
+                return Navigate(keyword,r.Name,detail,
+                    (r.Source?.PluginId == null ? "import " : "source ") + r.Repo,100);
+            }).ToList();
+        if (mode == "forks" && rows.Any(r => r.Error != null))
+            results.Add(Info("Some repository checks failed","Open ghpm gui to see individual access or network errors."));
+        if (results.Count == 0) results.Add(Info("No matching plugins","Use ghpm gui to see all installed plugins and sources."));
+        return results;
+    }
+
+    private async Task<List<Result>> ImportResults(string keyword,string repo,CancellationToken token)
+    {
+        var rows = manager!.LocalInventory().Where(r => r.UserPlugin && r.Repo == repo && r.Source?.PluginId == null).ToList();
+        if (rows.Count != 1) return [Info("No unique untracked installed plugin", "Open ghpm gui to inspect source candidates.")];
+        var row = rows[0] with { Identity = await manager.GitHub.RepositoryAsync(repo,false,token) };
+        var selection = await manager.Latest(row.Source ?? new Source(repo),false,token);
+        if (selection == null) return [Info("No matching release ZIP","Choose a valid release source or configure its asset filter.")];
+        return selection.Assets.Select(asset => Run("Import " + row.Name + " — " + asset.Name,
+            repo + " · " + selection.Release.Tag + " · verifies plugin ID; no installation",
+            () => manager.Import(row,selection,asset))).ToList();
     }
 
     private List<Result> ListSources(string keyword, string filter)

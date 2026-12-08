@@ -2,9 +2,12 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Foreground="{DynamicResource Color05B}">
-    <StackPanel Margin="16" MaxWidth="680" HorizontalAlignment="Stretch">
+    <StackPanel Margin="16" MaxWidth="1000" HorizontalAlignment="Stretch">
         <TextBlock Text="GitHub Plugin Manager" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,6"/>
         <TextBlock Text="Manage GitHub release sources and updates." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,18"/>
+        <Button x:Name="OpenWindowButton" Content="Open manager window" Click="OpenWindow_Click" HorizontalAlignment="Left" Margin="0,0,0,12" Padding="12,5"/>
+        <ContentControl x:Name="InventoryHost"/>
+        <Separator Margin="0,12,0,16"/>
         <TextBlock Text="GitHub authentication" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
         <TextBlock x:Name="AuthStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
         <TextBlock Text="Personal access token" Margin="0,0,0,4"/>
@@ -20,6 +23,8 @@
         </WrapPanel>
         <Separator Margin="0,4,0,16"/>
         <TextBlock Text="Updates" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+        <CheckBox x:Name="Labels" Content="Show tracked / managed labels in Flow Launcher Plugins" Checked="Labels_Changed" Unchecked="Labels_Changed" Margin="0,0,0,8"/>
+        <TextBlock Text="Labels update in memory only. Reopen Flow Launcher settings if the existing cards do not refresh." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,8"/>
         <CheckBox x:Name="Watch" Content="Notify me about new releases" Checked="Watch_Changed" Unchecked="Watch_Changed" Margin="0,0,0,8"/>
         <TextBlock Text="Checks run periodically while Flow Launcher is running. Installation always requires an explicit action." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,12"/>
         <TextBlock x:Name="VersionText" Margin="0,0,0,8"/>

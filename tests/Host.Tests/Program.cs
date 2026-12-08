@@ -28,6 +28,8 @@ using var github = new GitHubClient(new FakeHttp(request =>
     if (request.RequestUri.Host == "api.github.com")
     {
         var segments = request.RequestUri.AbsolutePath.Split('/');
+        if (segments.Length == 4 && segments[1] == "repos")
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new RepositoryIdentity(segments[2]+"/"+segments[3], true, false, new RepositoryReference("upstream/plugin"),null))) };
         if (request.RequestUri.AbsolutePath == "/user")
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"login\":\"fixture-user\"}") };
         string source = segments[2] + "/" + segments[3];
@@ -96,6 +98,25 @@ try
     await Reject(() => manager.Apply(repo,v1.Release,v1.Asset,false),"restart gate");
     flow.Restart();
     Check(manager.Installed(id)?.Version == "1.0.0","loaded version after restart");
+    await manager.RefreshLabelsSafe();
+    var installedFixture = manager.Installed(id)!;
+    Check(installedFixture.Description.EndsWith(Inventory.ManagedLabel),"verified package receives managed label");
+    Check(installedFixture.Version == "1.0.0","annotation never modifies version");
+    Check(!File.ReadAllText(Path.Combine(installedFixture.PluginDirectory,"plugin.json")).Contains(Inventory.ManagedLabel),"annotation does not modify manifest on disk");
+    await manager.RefreshLabelsSafe();
+    Check(installedFixture.Description.Split(Inventory.ManagedLabel).Length == 2,"annotation is idempotent");
+    await manager.SetLabels(false);
+    await manager.RefreshLabelsSafe();
+    Check(installedFixture.Description == "Fixture","disable restores original description");
+    await manager.SetLabels(true);
+    await manager.RefreshLabelsSafe();
+    Check(manager.LocalInventory().Single(x => x.Id == id).Status == "Managed","inventory distinguishes verified package");
+    File.AppendAllText(Path.Combine(installedFixture.PluginDirectory,"Fixture.dll"),"external modification");
+    await manager.RefreshLabelsSafe();
+    Check(installedFixture.Description.EndsWith(Inventory.TrackedLabel),"modified package is not falsely marked managed");
+    File.WriteAllText(Path.Combine(installedFixture.PluginDirectory,"Fixture.dll"),"fixture 1.0.0 " + repo);
+    await manager.RefreshLabelsSafe();
+    Check(installedFixture.Description.EndsWith(Inventory.ManagedLabel),"matching payload is verified again");
     string data = Path.Combine(profile,"Settings","fixture-data.txt");
     File.WriteAllText(data,"preserve");
     var v2 = Publish(repo,"2.0.0",id);
@@ -209,6 +230,24 @@ try
     sta.Start();
     sta.Join();
     if (themeError != null) throw new Exception("Settings panel theme test failed",themeError);
+    // Import an existing package without modifying it.
+    string importRepo = "owner/imported", importId = "e9c94c71-5259-4c5f-ae02-bc23c426b1ba";
+    var importPackage = Publish(importRepo,"1.0.0",importId,"Imported");
+    string importZip = Path.Combine(profile,"import.zip");
+    File.WriteAllBytes(importZip,downloads[importPackage.Asset.DownloadUrl]);
+    Check(api.InstallPlugin(new UserPlugin { ID = importId, Name = "Imported", Version = "1.0.0" },importZip),"fixture external install");
+    flow.Restart();
+    var discovered = (await manager.Discover(false,default)).Single(x => x.Id == importId);
+    Check(discovered.CanImport && discovered.Identity?.Fork == true,"discover fork candidate using GitHub API");
+    var selection = await manager.Latest(new Source(importRepo),false,default);
+    await manager.Import(discovered,selection!,selection!.Assets.Single(),false);
+    Check(manager.Require(importRepo).PluginId == importId && !flow.Modified.Contains(importId),"import verifies ID without installing");
+    await manager.RefreshLabelsSafe();
+    Check(manager.Installed(importId)!.Description.EndsWith(Inventory.TrackedLabel),"imported existing package only tracked");
+    Check(manager.Require(importRepo).Receipt == null,"no installation receipt fabricated");
+    await manager.Remove(importRepo);
+    await manager.RefreshLabelsSafe();
+    Check(manager.Installed(importId)!.Description == "Fixture","untrack restores description");
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
 }
 finally { Directory.Delete(profile,true); }
@@ -239,6 +278,7 @@ public class FakeFlow : DispatchProxy
         switch (method!.Name)
         {
             case "GetDataDirectory": return Profile;
+            case "GetPluginManifest": return Array.Empty<UserPlugin>();
             case "GetAllPlugins":
                 return Installed.Values.Select(m =>
                 {

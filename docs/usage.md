@@ -7,6 +7,12 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 | Command | Purpose |
 | --- | --- |
 | ghpm | Command menu |
+| ghpm gui | Open the visual manager |
+| ghpm installed [search] | List all loaded plugins |
+| ghpm forks [search] | Scan repository metadata and list confirmed GitHub forks |
+| ghpm untracked [search] | List untracked installed user plugins |
+| ghpm import owner/repo | Verify a release ZIP ID and explicitly bind a local plugin |
+| ghpm import all | Review candidates, verify unique release ZIPs, import sources without installing |
 | ghpm self | Check and install a newer version of GitHub Plugin Manager itself |
 | ghpm add owner/repo | Track a repository, without installing code |
 | ghpm list [search] | List sources and installed versions |
@@ -31,6 +37,16 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 | ghpm restart | Save settings and restart Flow Launcher |
 
 Example asset filter: **^Window[ ._-]Manager-.*\.zip$**. With multiple matching ZIPs, manual selection is available; batch updates skip ambiguous assets instead of guessing. Draft releases, incompatible explicit OS/architecture markers, oversized ZIPs and prerelease tags (unless opted in) are excluded. The scan covers up to 90 recent releases and returns the newest published release matching the filter.
+
+## Inventory and native plugin labels
+
+The inventory reads Flow's public plugin list and cached store manifest. It uses the local Website (or a unique catalog source if the website is absent) as a candidate, while an existing binding takes precedence. It does not infer a fork merely from the owner's name. GitHub's fork, parent and source metadata describe the repository, not the origin of the installed DLL. Access errors are shown as unknown, not as proof that a repository is not a fork. A different catalog source is shown for comparison. An explicit non-GitHub website is not silently overridden.
+
+Importing requires a compatible release ZIP whose plugin.json ID exactly matches the local plugin, plus confirmation. Batch import skips ambiguous packages and errors. Import never installs or overwrites plugin files. It only creates a tracking binding.
+
+The description annotation is enabled by default and can be disabled in settings. Tracked means a source is bound; Managed means an installation/update performed by this version has a retained verified release package and its payload still matches the loaded directory. Old bindings and locally imported plugins are not retroactively called managed. A rollback to a local backup clears release provenance, while a replacement from a verified GitHub release retains it. Verification checks saved package SHA-256 and expected file contents; extra generated files are allowed. The retained ZIPs are local archives and may contain private binaries. No changes are made to plugin.json, version, DLL or Flow Launcher files.
+
+Flow's description property does not notify existing WPF bindings when changed. Reopening settings or restarting may be required to see an updated annotation. This feature does not inject controls, modify native templates, or patch the launcher. Disabling restores the original description in memory where the annotation is still intact.
 
 ## GitHub authentication
 

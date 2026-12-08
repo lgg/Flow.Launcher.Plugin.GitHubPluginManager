@@ -116,8 +116,8 @@ public static class Releases
 public sealed record Backup(string FileName, string Sha256, string Version, DateTimeOffset Created);
 public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,
-    bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null);
-public sealed record State(List<Source> Sources, bool Watch = false);
+    bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null);
+public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true);
 
 public sealed class StateStore
 {
@@ -143,6 +143,7 @@ public sealed class StateStore
         Releases.AssetFilter(s.AssetPattern);
         return (s.PluginId == null || Packages.ValidId(s.PluginId)) &&
             (s.Backup == null || (ValidArchive(s.Backup.FileName, s.Backup.Sha256) && Versions.Parse(s.Backup.Version) != null)) &&
+            (s.Receipt == null || (s.PluginId != null && ValidArchive(s.Receipt.FileName, s.Receipt.Sha256) && Versions.Parse(s.Receipt.Version) != null)) &&
             (s.Pending == null || (s.PluginId == s.Pending.PluginId && ValidArchive(s.Pending.FileName, s.Pending.Sha256) &&
                 Versions.Parse(s.Pending.Version) != null && s.Pending.Kind is "replace" or "rollback"));
     }
@@ -158,6 +159,8 @@ public sealed class StateStore
     }
     public Source? Find(string repo) => Snapshot().FirstOrDefault(s => s.Repo == repo);
     public bool Watch { get { lock (gate) return state.Watch; } }
+    public bool ShowLabels { get { lock (gate) return state.ShowLabels; } }
+    public void SetLabels(bool enabled) { lock (gate) Save(state with { ShowLabels = enabled }); }
     public void SetWatch(bool enabled) { lock (gate) Save(state with { Watch = enabled }); }
     public void Put(Source source)
     {

@@ -7,7 +7,7 @@ using System.Windows;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
-internal sealed class Manager
+internal sealed partial class Manager
 {
     private readonly IPublicAPI api;
     internal const string SelfRepo = "lgg/flow.launcher.plugin.githubpluginmanager";
@@ -70,7 +70,7 @@ internal sealed class Manager
         {
             // Preserve a previously tracked fork as an unbound source; never inherit its archives.
             if (other.Pending != null) throw new InvalidOperationException("Resolve the manager's old pending source before self-registration.");
-            Store.Put(other with { PluginId = null, Name = null, Backup = null });
+            Store.Put(other with { PluginId = null, Name = null, Backup = null, Receipt = null });
         }
         if (existing == null || existing.PluginId != ownId)
             Store.Put(new Source(SelfRepo, ownId, "GitHub Plugin Manager"));
@@ -127,6 +127,7 @@ internal sealed class Manager
     {
         if (Interlocked.Exchange(ref stopped, 1) != 0) return;
         lifetime.Cancel();
+        RestoreLabels();
         _ = ReleaseResources();
     }
     private async Task ReleaseResources()
@@ -210,7 +211,11 @@ internal sealed class Manager
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);
             api.ShowMsgError("GitHub Plugin Manager", ex.Message);
         }
-        finally { mutations.Release(); }
+        finally
+        {
+            mutations.Release();
+            if (Volatile.Read(ref stopped) == 0) await RefreshLabelsSafe();
+        }
     }
 
     internal Task Add(string repo)
@@ -317,6 +322,8 @@ internal sealed class Manager
                 Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backupForUpdate });
                 if (!await api.UpdatePluginAsync(existing, ToUserPlugin(manifest, repo, normalized), normalized))
                     throw new InvalidOperationException("Flow rejected the update. The previous backup is retained; inspect the installed version.");
+                Store.Put(Require(repo) with { Receipt = MakeReceipt(normalized, manifest) });
+                normalized = "";
                 if (notify) RestartNotice("Update ready", manifest.Name + " " + manifest.Version);
             }
             else
@@ -326,7 +333,8 @@ internal sealed class Manager
                 EnsureDestinationAvailable(manifest);
                 if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                     throw new InvalidOperationException("Flow rejected installation. The source remains tracked.");
-                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name });
+                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Receipt = MakeReceipt(normalized, manifest) });
+                normalized = "";
                 if (notify) RestartNotice("Installation ready", manifest.Name + " " + manifest.Version);
             }
             return true;
@@ -414,7 +422,7 @@ internal sealed class Manager
             if (installed.Version == pending.Version &&
                 await Task.Run(() => Packages.MatchesDirectory(input, installed.PluginDirectory)))
             {
-                Store.Put(source with { Pending = null });
+                Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
                 api.ShowMsg("Recovery complete", "The saved package is already installed and verified.");
                 return;
             }
@@ -440,7 +448,7 @@ internal sealed class Manager
             EnsureDestinationAvailable(manifest);
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                 throw new InvalidOperationException("Flow rejected restoration. The pending archive is retained for retry.");
-            Store.Put(source with { Pending = null, Name = manifest.Name, PluginId = manifest.ID });
+            Store.Put(source with { Pending = null, Name = manifest.Name, PluginId = manifest.ID, Receipt = ReplacementReceipt(pending) });
             RestartNotice("Restoration ready", manifest.Name + " " + manifest.Version + ". Restart to load it.");
         }
         finally { DeleteTemporary(normalized); }
@@ -469,7 +477,7 @@ internal sealed class Manager
             normalized = "";
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, saved), saved))
                 throw new InvalidOperationException("Flow rejected recovery. The recovery journal is retained.");
-            Store.Put(source with { Pending = null, Name = manifest.Name });
+            Store.Put(source with { Pending = null, Name = manifest.Name, Receipt = null });
             RestartNotice("Original package restored", manifest.Name + " " + manifest.Version);
         }
         finally { DeleteTemporary(normalized); }

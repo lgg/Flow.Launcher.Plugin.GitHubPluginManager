@@ -271,6 +271,31 @@ try
         await client.DownloadAsync(privateSource.Repo,privateAsset,PathFor("private-direct.zip"),default);
         Check(File.ReadAllBytes(PathFor("private-direct.zip")).SequenceEqual(bytes),"API can return binary without redirect");
     }
+    Check(Inventory.Candidate("https://github.com/Owner/Fork") == "owner/fork","local GitHub source candidate");
+    Check(Inventory.Candidate("https://example.com/","https://github.com/owner/repo") == null,"do not override explicit non-GitHub website");
+    Check(Inventory.Candidate(null,"https://github.com/owner/repo") == "owner/repo","catalog fallback when website absent");
+    Check(Inventory.Candidate("https://github.com/owner/repo/releases") == null,"not a repository root");
+    Check(Inventory.Annotate("Description",false) == "Description\nTracked by GitHub Plugin Manager","tracked annotation");
+    Check(Inventory.Annotate("Description",true) == "Description\nManaged by GitHub Plugin Manager","managed annotation");
+    store.SetLabels(false);
+    Check(!new StateStore(storePath).ShowLabels,"label preference persists");
+    int repoRequests = 0;
+    using (var client = new GitHubClient(new FakeHandler(req =>
+    {
+        repoRequests++;
+        Check(req.RequestUri!.AbsolutePath == "/repos/owner/fork","repository endpoint");
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+            "{\"full_name\":\"Owner/Fork\",\"fork\":true,\"private\":true,\"parent\":{\"full_name\":\"Upstream/Plugin\"},\"source\":{\"full_name\":\"Root/Plugin\"}}") };
+    })))
+    {
+        var info = await client.RepositoryAsync("owner/fork",false,default);
+        Check(info.Fork && info.Private && info.Parent?.FullName == "Upstream/Plugin" && info.Root?.FullName == "Root/Plugin","fork identity from GitHub");
+        await client.RepositoryAsync("owner/fork",false,default);
+        Check(repoRequests == 1,"repository metadata cache");
+        client.SetToken("github_pat_fixture_inventory_123456");
+        await client.RepositoryAsync("owner/fork",false,default);
+        Check(repoRequests == 2,"repository cache separated by credentials");
+    }
     Console.WriteLine($"Passed {assertions} assertions: repository validation, release selection, ZIP safety, backup, persistence and HTTP.");
 }
 finally { Directory.Delete(sandbox, true); }

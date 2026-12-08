@@ -34,7 +34,9 @@
 | **Backups and recovery** | Save the installed package before updates; restore the previous package or recover an interrupted replacement. |
 | **Self-update** | The manager automatically tracks its own releases after installation; update it from its settings or with `ghpm self`. |
 | **GitHub authentication** | Use an encrypted personal access token for private releases and authenticated API requests. |
-| **Native settings** | Configure authentication and updates in Flow Launcher with its light and dark themes. |
+| **Native settings and manager window** | Browse installed plugins, tracked sources, releases and settings in Flow Launcher's light and dark themes. |
+| **Plugin discovery** | Detect forks through GitHub metadata, compare catalog sources and import installed plugins after checking release IDs. |
+| **Managed labels** | See tracked and verified managed packages in the native Plugins list without editing plugin files. |
 | **Optional notifications** | Check for updates periodically while Flow is running. Nothing is installed automatically. |
 | **Package validation** | Verify release size and available SHA-256 digests, validate archive paths and plugin metadata before installation. |
 
@@ -59,6 +61,12 @@ pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/relea
 Open **Flow Launcher Settings → Plugins → GitHub Plugin Manager**. Paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with **Contents: Read** for the repositories you want to manage, then choose **Verify and save**. The token is encrypted using Windows DPAPI for your current Windows account. Public repositories can still be managed without a token.
 
 Private releases use the GitHub asset API, including signed download redirects without forwarding the token. Organization repositories may require token approval or SSO authorization. See [authentication details](docs/usage.md#github-authentication).
+
+## Visual manager
+
+Open `ghpm gui` for a dedicated manager window, or expand GitHub Plugin Manager in Flow Launcher **Settings → Plugins**. Scan installed plugins, filter by forks or untracked sources, choose release ZIPs, import verified sources, update or restore packages, and configure authentication and filters. The same view is available in both places.
+
+The native Plugins list can display `Tracked by GitHub Plugin Manager` or `Managed by GitHub Plugin Manager` on the description. This is a reversible in-memory annotation, not a change to the plugin's version or manifest. Existing sources from older versions are tracked until an installation performed by this version can be verified against its saved package. Reopen Flow Launcher settings or restart if an already-rendered card does not refresh.
 
 ## Getting started
 
@@ -95,6 +103,9 @@ Review release results, select individual updates or prepare all eligible update
 | Command | Action |
 | --- | --- |
 | `ghpm` | Open the command menu |
+| `ghpm gui` | Open the visual manager |
+| `ghpm installed` / `ghpm forks` | Browse installed plugins / detected GitHub forks |
+| `ghpm untracked` / `ghpm import all` | Find and import existing sources |
 | `ghpm self` | Check and update this manager |
 | `ghpm add owner/repo` | Track a repository |
 | `ghpm list [search]` | Browse tracked sources |

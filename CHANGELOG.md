@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- Add visual plugin inventory, source and release actions in settings and a standalone manager window.
+- Detect GitHub forks using repository metadata and display catalog source differences.
+- Import installed sources after release package ID validation, without reinstalling.
+- Add reversible native description annotations, distinguishing tracked sources from verified manager-installed packages.
+- Persist release receipts and verify installed payloads; preserve numeric versions and original manifests.
+- Add per-source filters, GUI update and recovery actions, and inventory/provenance regression tests.
+
 ## 1.2.0
 
 - Register the manager's own official repository on startup; support direct self-update from settings, ghpm self and batch updates.

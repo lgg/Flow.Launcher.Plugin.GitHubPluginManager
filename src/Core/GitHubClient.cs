@@ -26,6 +26,7 @@ public sealed class GitHubClient : IDisposable
         var previous = Volatile.Read(ref credentials);
         Interlocked.Exchange(ref credentials, new Credentials(token, previous.Generation + 1));
         cache.Clear();
+        repositoryCache.Clear();
     }
 
     public async Task<string> TestTokenAsync(string token, CancellationToken cancellationToken)
@@ -42,12 +43,37 @@ public sealed class GitHubClient : IDisposable
         return document.RootElement.TryGetProperty("login", out var login) && login.GetString() is { Length: > 0 } name
             ? name : throw new InvalidDataException("GitHub did not return an authenticated account.");
     }
+    private readonly ConcurrentDictionary<(string Repo, long Generation), (DateTimeOffset At, RepositoryIdentity Value)> repositoryCache = new();
+
+    public async Task<RepositoryIdentity> RepositoryAsync(string repo, bool refresh, CancellationToken token)
+    {
+        repo = Repositories.Parse(repo);
+        var auth = Volatile.Read(ref credentials);
+        var key = (repo, auth.Generation);
+        if (!refresh && repositoryCache.TryGetValue(key, out var cached) &&
+            DateTimeOffset.UtcNow - cached.At < TimeSpan.FromMinutes(15)) return cached.Value;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await GetAsync(new Uri("https://api.github.com/repos/" + repo), false, auth.Token, timeout.Token);
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+        using var buffer = new MemoryStream();
+        await CopyBoundedAsync(stream, buffer, 2 * 1024 * 1024, timeout.Token);
+        buffer.Position = 0;
+        var info = await JsonSerializer.DeserializeAsync<RepositoryIdentity>(buffer, cancellationToken: timeout.Token)
+            ?? throw new InvalidDataException("Invalid GitHub repository metadata.");
+        if (Repositories.Parse(info.FullName) != repo)
+            throw new InvalidDataException("Repository was renamed or redirected. Confirm its current URL before tracking.");
+        if (Volatile.Read(ref credentials) != auth) throw new InvalidOperationException("GitHub authorization changed. Scan again.");
+        repositoryCache[key] = (DateTimeOffset.UtcNow, info);
+        return info;
+    }
+
     private readonly ConcurrentDictionary<(string Repo, bool Prerelease, string Pattern, string Architecture, long Generation), (DateTimeOffset At, Selection? Value)> cache = new();
     public GitHubClient(HttpMessageHandler? handler = null)
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(60) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.2");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.3");
     }
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)

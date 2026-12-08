@@ -12,11 +12,14 @@ public partial class SettingsPanel : UserControl
     private bool ready;
     private bool busy;
 
-    internal SettingsPanel(Manager manager, IPublicAPI api)
+    internal SettingsPanel(Manager manager, IPublicAPI api, bool standalone = false)
     {
         this.manager = manager;
         this.api = api;
         InitializeComponent();
+        InventoryHost.Content = new InventoryPanel(manager,api);
+        OpenWindowButton.Visibility = standalone ? Visibility.Collapsed : Visibility.Visible;
+        Labels.IsChecked = manager.Store.ShowLabels;
         Watch.IsChecked = manager.Store.Watch;
         VersionText.Text = "Installed manager version: " + manager.CurrentVersion;
         RefreshStatus();
@@ -66,6 +69,17 @@ public partial class SettingsPanel : UserControl
     private void Create_Click(object sender, RoutedEventArgs e) =>
         api.OpenWebUrl("https://github.com/settings/personal-access-tokens/new");
     private void Backup_Click(object sender, RoutedEventArgs e) => api.OpenDirectory(manager.Archives);
+
+    private void OpenWindow_Click(object sender,RoutedEventArgs e) => manager.OpenManagerWindow();
+
+    private async void Labels_Changed(object sender,RoutedEventArgs e)
+    {
+        if (!ready) return;
+        await manager.Run(() => manager.SetLabels(Labels.IsChecked == true));
+        ready = false;
+        Labels.IsChecked = manager.Store.ShowLabels;
+        ready = true;
+    }
 
     private async void Watch_Changed(object sender, RoutedEventArgs e)
     {

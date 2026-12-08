@@ -1,0 +1,256 @@
+using Flow.Launcher.Plugin;
+using GitHubPluginManager.Core;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Threading;
+using System.Windows;
+
+namespace Flow.Launcher.Plugin.GitHubPluginManager;
+
+internal sealed record InventoryRow(string Id, string Name, string Version, string? Repo, Source? Source,
+    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null)
+{
+    public string Repository => Repo ?? "No GitHub source";
+    public string Kind => !UserPlugin ? "Built-in / external" : Identity == null ? "Not checked" :
+        Identity.Fork ? "Fork of " + (Identity.Parent?.FullName ?? Identity.Root?.FullName ?? "another repository") : "GitHub repository";
+    public string Detail => Error ?? (CatalogRepo != null && CatalogRepo != Repo ? "Store: " + CatalogRepo : Kind);
+    public bool CanImport => UserPlugin && Id.Length > 0 && Version != "Not installed" && Repo != null && Source?.PluginId == null && Identity != null && Error == null;
+}
+
+internal sealed partial class Manager
+{
+    private readonly Dictionary<PluginMetadata,(string Original,string Applied)> labels = new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<string,(Backup Receipt,string Directory,string Version)> verified = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim labelGate = new(1,1);
+    private Window? managerWindow;
+
+    private static Backup MakeReceipt(string path, Manifest manifest) =>
+        new(Path.GetFileName(path), Packages.Hash(path), manifest.Version, DateTimeOffset.UtcNow);
+    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind == "replace" ?
+        new Backup(pending.FileName,pending.Sha256,pending.Version,DateTimeOffset.UtcNow) : null;
+
+    internal bool IsManaged(PluginMetadata metadata, Source? source) =>
+        source?.Receipt is { } receipt && source.Pending == null && !Modified(metadata.ID) &&
+        verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&
+        match.Directory == metadata.PluginDirectory && match.Version == metadata.Version;
+
+    private bool IsUserPlugin(PluginMetadata metadata)
+    {
+        try { EnsureUserPlugin(metadata); return true; }
+        catch (Exception) { return false; }
+    }
+
+    private static Task OnUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.CheckAccess())
+            return dispatcher.InvokeAsync(action).Task;
+        action();
+        return Task.CompletedTask;
+    }
+
+    internal async Task RefreshLabelsSafe()
+    {
+        if (Volatile.Read(ref stopped) != 0) return;
+        await labelGate.WaitAsync();
+        try
+        {
+            if (Volatile.Read(ref stopped) != 0) return;
+            var sources = Store.Snapshot();
+            List<PluginMetadata> plugins = [];
+            await OnUi(() => plugins = api.GetAllPlugins().Select(p => p.Metadata).ToList());
+            var checks = new List<(PluginMetadata Metadata, Source Source)>();
+            foreach (var metadata in plugins)
+            {
+                var source = sources.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
+                if (source?.Receipt != null && source.Pending == null && !Modified(metadata.ID) &&
+                    IsUserPlugin(metadata) && source.Receipt.Version == metadata.Version)
+                    checks.Add((metadata,source));
+            }
+            verified.Clear();
+            foreach (var (metadata,source) in checks)
+            {
+                try
+                {
+                    var receipt = source.Receipt!;
+                    var directory = metadata.PluginDirectory;
+                    if (await Task.Run(() => Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),directory)) &&
+                        Store.Find(source.Repo) == source && !Modified(metadata.ID))
+                        verified[metadata.ID] = (receipt,directory,metadata.Version);
+                }
+                catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot verify managed package " + metadata.ID + ": " + ex.GetType().Name); }
+            }
+            await OnUi(() =>
+            {
+                if (Volatile.Read(ref stopped) != 0) return;
+                RestoreLabelsCore();
+                if (!Store.ShowLabels) return;
+                var current = Store.Snapshot();
+                foreach (var metadata in api.GetAllPlugins().Select(p => p.Metadata))
+                {
+                    var source = current.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
+                    if (source == null || !IsUserPlugin(metadata)) continue;
+                    var original = metadata.Description ?? "";
+                    var applied = Inventory.Annotate(original,IsManaged(metadata,source));
+                    labels[metadata] = (original,applied);
+                    metadata.Description = applied;
+                }
+            });
+        }
+        catch (Exception ex) { api.LogWarn(nameof(Manager),"Plugin description refresh failed: " + ex.GetType().Name); }
+        finally { labelGate.Release(); }
+    }
+
+    private void RestoreLabelsCore()
+    {
+        foreach (var (metadata,label) in labels)
+            if (metadata.Description == label.Applied) metadata.Description = label.Original;
+        labels.Clear();
+    }
+
+    private void RestoreLabels()
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher?.HasShutdownStarted == true) return;
+        _ = OnUi(() =>
+        {
+            RestoreLabelsCore();
+            managerWindow?.Close();
+        });
+    }
+
+    internal Task SetLabels(bool enabled)
+    {
+        Store.SetLabels(enabled);
+        return Task.CompletedTask;
+    }
+
+    internal List<InventoryRow> LocalInventory()
+    {
+        var sources = Store.Snapshot();
+        IReadOnlyList<UserPlugin> catalog;
+        try { catalog = api.GetPluginManifest() ?? []; }
+        catch (Exception ex) { api.LogWarn(nameof(Manager),"Catalog unavailable: " + ex.GetType().Name); catalog = []; }
+        var result = new List<InventoryRow>();
+        foreach (var group in api.GetAllPlugins().Select(p => p.Metadata).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase))
+        {
+            var p = group.First();
+            bool user = group.Count() == 1 && IsUserPlugin(p);
+            var catalogRepos = catalog.Where(c => string.Equals(c.ID,p.ID,StringComparison.OrdinalIgnoreCase))
+                .Select(c => Inventory.Candidate(c.UrlSourceCode) ?? Inventory.Candidate(c.Website))
+                .Where(x => x != null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            string? catalogRepo = catalogRepos.Length == 1 ? catalogRepos[0] : null;
+            var bound = sources.SingleOrDefault(s => string.Equals(s.PluginId,p.ID,StringComparison.OrdinalIgnoreCase));
+            string? repo = bound?.Repo ?? Inventory.Candidate(p.Website,catalogRepo);
+            var source = bound ?? sources.FirstOrDefault(s => s.Repo == repo && s.PluginId == null);
+            string status = !user ? "Built-in / external / duplicate" : bound == null ? "Untracked" :
+                bound.Pending != null || Modified(p.ID) ? "Restart / recovery pending" :
+                IsManaged(p,bound) ? "Managed" : "Tracked";
+            result.Add(new(p.ID,p.Name,p.Version,repo,source,user,status,catalogRepo));
+        }
+        return result.OrderBy(p => p.Name,StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)
+    {
+        List<InventoryRow> rows = [];
+        await OnUi(() => rows = LocalInventory());
+        using var limit = new SemaphoreSlim(4);
+        var tasks = rows.Select(async row =>
+        {
+            if (!row.UserPlugin || row.Repo == null) return row;
+            await limit.WaitAsync(token);
+            try
+            {
+                var identity = await GitHub.RepositoryAsync(row.Repo,refresh,token);
+                return row with { Identity = identity };
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) { return row with { Error = ex.Message }; }
+            finally { limit.Release(); }
+        });
+        return (await Task.WhenAll(tasks)).ToList();
+    }
+
+    internal async Task Import(InventoryRow row,Selection selection,Asset asset,bool notify = true)
+    {
+        if (!row.CanImport || row.Repo == null || !selection.Assets.Contains(asset))
+            throw new InvalidOperationException("Select an untracked verified GitHub candidate and its release package.");
+        var metadata = Installed(row.Id) ?? throw new InvalidOperationException("Installed plugin disappeared. Scan again.");
+        EnsureUserPlugin(metadata);
+        if (Modified(metadata.ID)) throw new InvalidOperationException("Restart Flow Launcher first.");
+        var fresh = LocalInventory().SingleOrDefault(p => p.Id == row.Id);
+        if (fresh == null || fresh.Repo != row.Repo || fresh.Source?.PluginId != null)
+            throw new InvalidOperationException("The source changed. Scan again.");
+        var source = fresh.Source ?? new Source(row.Repo);
+        if (selection.Release.Draft || (!source.Prerelease && (selection.Release.Prerelease || Releases.LooksPrerelease(selection.Release.Tag))) ||
+            !Releases.IsCompatible(asset.Name,architecture) ||
+            Releases.AssetFilter(source.AssetPattern) is { } filter && !filter.IsMatch(asset.Name))
+            throw new InvalidOperationException("Selected package is no longer allowed.");
+        string raw = NewArchive(), normalized = NewArchive();
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            await GitHub.DownloadAsync(row.Repo,asset,raw,timeout.Token);
+            var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            ValidateIdentity(source,manifest);
+            if (manifest.ID != metadata.ID)
+                throw new InvalidDataException("Release package ID does not match the installed plugin. Nothing was imported.");
+            if (notify && api.ShowMsgBox($"Track {metadata.Name} from {row.Repo}?\nPackage ID verified: {manifest.ID}.\nThis does not install code or establish the origin of the installed build. Trust the repository before approving future updates.",
+                "Confirm GitHub source",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            Store.Put(source with { PluginId = metadata.ID,Name = metadata.Name });
+            if (notify) api.ShowMsg("Source imported",metadata.Name + " — tracked, installed files unchanged.");
+        }
+        finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
+    }
+
+    internal async Task ImportAll()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var rows = (await Discover(false,timeout.Token)).Where(r => r.CanImport).ToList();
+        if (rows.Count == 0) { api.ShowMsg("Import sources","No verified GitHub candidates to import."); return; }
+        if (api.ShowMsgBox("Track these repositories after checking their release package IDs?\n\n" +
+            string.Join("\n",rows.Select(r => r.Name + " — " + r.Repo)) +
+            "\n\nNo installed files will change. Only approve trusted sources.",
+            "Import GitHub sources",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        int imported = 0, skipped = 0;
+        var errors = new List<string>();
+        foreach (var row in rows)
+        {
+            try
+            {
+                var source = row.Source ?? new Source(row.Repo!);
+                using var check = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var selection = await Latest(source,false,check.Token);
+                if (selection?.Assets.Count != 1) { skipped++; continue; }
+                await Import(row,selection,selection.Assets[0],false);
+                imported++;
+            }
+            catch (Exception ex) { errors.Add(row.Name + ": " + ex.Message); }
+        }
+        api.ShowMsg("Import completed",$"{imported} imported, {skipped} skipped (no unique ZIP), {errors.Count} failed." +
+            (errors.Count == 0 ? "" : " First error: " + errors[0]));
+    }
+
+    internal void OpenManagerWindow()
+    {
+        _ = OnUi(() =>
+        {
+            if (Volatile.Read(ref stopped) != 0) return;
+            if (managerWindow != null) { if (managerWindow.WindowState == WindowState.Minimized) managerWindow.WindowState = WindowState.Normal; managerWindow.Activate(); return; }
+            var panel = new SettingsPanel(this,api,true);
+            var window = new Window
+            {
+                Title = "GitHub Plugin Manager", Width = 900, Height = 760, MinWidth = 500, MinHeight = 420,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Content = new System.Windows.Controls.ScrollViewer { Content = panel, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto }
+            };
+            window.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty,"Color01B");
+            window.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty,"Color05B");
+            window.Closed += (_,_) => managerWindow = null;
+            managerWindow = window;
+            window.Show();
+            window.Activate();
+        });
+    }
+}
