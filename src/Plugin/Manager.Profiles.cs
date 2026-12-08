@@ -122,16 +122,48 @@ internal sealed partial class Manager
         return new(1,"Flow Launcher setup",result.OrderBy(p=>p.Key,StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
-    internal string? ProfileSettingsDirectory(string id)
+    private (string? Root,string? Problem,bool Restricted) ResolveProfileSettings(string? id)
     {
-        if (string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase)) return null;
-        var plugin=Installed(id);
-        if (plugin==null || Modified(id) || string.IsNullOrWhiteSpace(plugin.PluginSettingsDirectoryPath) ||
-            !BuiltInIds.Contains(plugin.ID)&&!IsUserPlugin(plugin)) return null;
-        var root=Path.Combine(api.GetDataDirectory(),"Settings","Plugins");
-        string relative=Path.GetRelativePath(root,plugin.PluginSettingsDirectoryPath);
-        if (relative.Contains(Path.DirectorySeparatorChar) || relative.Contains(Path.AltDirectorySeparatorChar)) return null;
-        try { return Profiles.SafeLocalPath(root,relative); } catch { return null; }
+        if(string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase))
+            return (null,"Manager credentials and internal state are excluded.",true);
+        try
+        {
+            var plugin=Installed(id);
+            if(plugin==null)return (null,"Plugin is not installed.",false);
+            if(Modified(id))return (null,"Restart Flow Launcher before reading settings.",false);
+            if(!BuiltInIds.Contains(plugin.ID)&&!IsUserPlugin(plugin))return (null,"External or unsupported plugin location.",true);
+            if(string.IsNullOrWhiteSpace(plugin.PluginSettingsDirectoryPath))return (null,"Host did not expose a settings directory.",false);
+            var root=Path.GetFullPath(Path.Combine(api.GetDataDirectory(),"Settings","Plugins"));
+            string relative=Path.GetRelativePath(root,Path.GetFullPath(plugin.PluginSettingsDirectoryPath));
+            if(!Packages.SafeComponent(relative))return (null,"Settings directory is outside the supported host root.",true);
+            return (Profiles.SafeLocalPath(root,relative),null,false);
+        }
+        catch(InvalidDataException ex){return (null,ex.Message,true);}
+        catch(InvalidOperationException ex){return (null,ex.Message,true);}
+        catch(IOException){return (null,"Settings path could not be read.",false);}
+        catch(UnauthorizedAccessException){return (null,"Settings path access denied.",false);}
+        catch(ArgumentException){return (null,"Invalid settings path.",false);}
+    }
+    internal string? ProfileSettingsDirectory(string id)=>ResolveProfileSettings(id).Root;
+
+    internal async Task<SettingsScan> DiscoverProfileSettings(ProfilePlugin plugin,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(plugin.Source=="github"&&(plugin.Install==false||plugin.Management=="track"))
+            return new(null,[],"Track-only sources do not migrate settings.",true);
+        var resolved=ResolveProfileSettings(plugin.Id);
+        if(resolved.Root==null)return new(null,[],resolved.Problem,resolved.Restricted);
+        return await Task.Run(()=>SettingsDiscovery.ScanAsync(resolved.Root,plugin,token),token);
+    }
+
+    internal async Task<(ProfileSettings Setting,byte[] Bytes)> ReadDiscoveredSetting(ProfilePlugin plugin,SettingsCandidate candidate,CancellationToken token)
+    {
+        if(!candidate.Allowed)throw new InvalidOperationException("Restricted settings cannot be exported.");
+        var root=ProfileSettingsDirectory(plugin.Id??"")??throw new InvalidOperationException("Settings location is unavailable.");
+        var value=await ReadExportSetting(plugin,Profiles.SafeLocalPath(root,candidate.Target),token);
+        if(!string.Equals(value.Setting.Sha256,candidate.Sha256,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Settings changed since scanning: "+candidate.Target+". Read current setup again.");
+        return value;
     }
 
     internal async Task<(ProfileSettings Setting,byte[] Bytes)> ReadExportSetting(ProfilePlugin plugin,string path,CancellationToken token)
@@ -201,12 +233,20 @@ internal sealed partial class Manager
     private async Task<ProfileStep> PlanEntry(ProfilePlugin entry,CancellationToken token)
     {
         ProfileStep Step(string action,string detail,bool allowed=true,Selection? release=null,UserPlugin? catalog=null,string? manifestVersion=null) => new(entry,action,detail,allowed,release,catalog,manifestVersion);
-        if (entry.Source == "manual") return Step("Unsupported","Install or configure this plugin manually.",false);
         if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase) ||
             entry.Source=="github" && string.Equals(entry.Repository,SelfRepo,StringComparison.OrdinalIgnoreCase))
             return Step("Keep","The running manager and its release policy are not modified by a profile; use ghpm self.",false);
         var installed = Installed(entry.Id);
         if (entry.Id != null && Modified(entry.Id)) return Step("Restart","Apply pending host changes before continuing.",false);
+        if(entry.Source=="manual")
+        {
+            // Unknown distribution source is never installed or updated by a profile.
+            if(installed==null||!IsUserPlugin(installed)||entry.Settings is not {Length:>0})
+                return Step("Unsupported","Install or configure this plugin manually.",false);
+            if(entry.Enabled!=null||entry.ActionKeywords!=null)
+                return Step("Conflict","Manual entries support selected settings only, not host preference changes.",false);
+            return PreferenceStep(entry,installed);
+        }
         if (entry.Source == "builtin")
         {
             if (installed == null || !BuiltInIds.Contains(installed.ID)) return Step("Conflict","Built-in ID is not available.",false);

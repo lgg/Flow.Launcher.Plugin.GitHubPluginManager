@@ -164,6 +164,29 @@ try
     var settingData=Encoding.UTF8.GetBytes("{\"SizeInterval\":10}");
     var settingRef=new ProfileSettings("settings/window/Settings.json","Settings.json",Profiles.Hash(settingData));
     var settingsProfile=new PortableProfile(1,"Settings",[new("wm","Window Manager","github",SettingsAdapters.WindowManager,"owner/wm","latest","managed",Settings:[settingRef],SettingsMode:"custom")]);
+    var discoveryRoot=PathFor("discovery-settings");
+    Directory.CreateDirectory(Path.Combine(discoveryRoot,"nested"));
+    File.WriteAllBytes(Path.Combine(discoveryRoot,"Settings.json"),[0xef,0xbb,0xbf,..settingData]);
+    File.WriteAllText(Path.Combine(discoveryRoot,"nested","Options.json"),"{\"enabled\":true}");
+    File.WriteAllText(Path.Combine(discoveryRoot,"credentials.json"),"{\"value\":1}");
+    File.WriteAllText(Path.Combine(discoveryRoot,"SecretsInConfig.json"),"{\"password\":\"secret\"}");
+    File.WriteAllText(Path.Combine(discoveryRoot,"History.json"),"[]");
+    File.WriteAllText(Path.Combine(discoveryRoot,"Broken.json"),"{");
+    File.WriteAllText(Path.Combine(discoveryRoot,"plugin.dll"),"not a settings file");
+    var discovery=await SettingsDiscovery.ScanAsync(discoveryRoot,settingsProfile.Plugins[0],default);
+    Check(discovery.Available==2&&discovery.Blocked==5&&discovery.Summary(0)=="Available (2) · 5 restricted","discover safe JSON and report restricted files");
+    Check(discovery.Files.Single(f=>f.Target=="Settings.json").CustomAdapter,"recognized custom adapter including UTF-8 BOM");
+    Check(SettingsDiscovery.Mode(discovery.Files.Where(f=>f.Allowed))=="settings"&&
+        SettingsDiscovery.Mode(discovery.Files.Where(f=>f.CustomAdapter))=="custom","auto adapter only when all selected files match");
+    Check(discovery.Summary(1).StartsWith("Included (1/2)")&&discovery.Summary(2).StartsWith("Included (2/2)"),"included counts are distinct from available");
+    Check((await SettingsDiscovery.ScanAsync(PathFor("not-created-settings"),settingsProfile.Plugins[0],default)).Summary(0)=="None","missing settings folder has no files");
+    using(var cancelledScan=new CancellationTokenSource())
+    {
+        cancelledScan.Cancel();bool cancelledObserved=false;
+        try{await SettingsDiscovery.ScanAsync(discoveryRoot,settingsProfile.Plugins[0],cancelledScan.Token);}
+        catch(OperationCanceledException){cancelledObserved=true;}
+        Check(cancelledObserved,"settings scan cancellation");
+    }
     var settingsBundle=new LoadedProfile(settingsProfile,new Dictionary<string,byte[]>{{settingRef.Path,settingData}},"fixture");
     Profiles.Export(PathFor("settings-profile.zip"),settingsBundle);
     var restoredBundle=await Profiles.LoadLocalAsync(PathFor("settings-profile.zip"),default);

@@ -15,7 +15,7 @@ public static class SettingsAdapters
         if (plugin.SettingsMode != "custom") return;
         if (!Supports(plugin.Id) || !file.Target.Equals("Settings.json",StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Custom adapter requires a supported ID and Settings.json. Use explicit settings mode for other files.");
-        using var doc=JsonDocument.Parse(bytes);
+        using var doc=Profiles.ParseSettingsJson(bytes);
         var root=doc.RootElement;
         if(root.ValueKind!=JsonValueKind.Object) throw new InvalidDataException("Custom settings must be an object.");
         if(string.Equals(plugin.Id,Runner,StringComparison.OrdinalIgnoreCase))

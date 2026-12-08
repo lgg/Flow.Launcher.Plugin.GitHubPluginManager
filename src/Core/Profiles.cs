@@ -173,11 +173,18 @@ public static class Profiles
     {
         if (data.Length > MaxFile || !Hash(data).Equals(sha,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Settings size or checksum mismatch.");
-        using var doc = JsonDocument.Parse(data,new JsonDocumentOptions { MaxDepth = 32 });
+        using var doc = ParseSettingsJson(data);
         CheckNames(doc.RootElement);
         if (doc.RootElement.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
             throw new InvalidDataException("Settings must contain a JSON object or array.");
         ScanSecrets(doc.RootElement);
+    }
+    internal static JsonDocument ParseSettingsJson(byte[] data)
+    {
+        // Preserve the original bytes and hash, but permit UTF-8 BOM from existing plugins.
+        ReadOnlyMemory<byte> json=data;
+        if(data.Length>=3&&data[0]==0xef&&data[1]==0xbb&&data[2]==0xbf)json=json[3..];
+        return JsonDocument.Parse(json,new JsonDocumentOptions{MaxDepth=32});
     }
     private static void ScanSecrets(JsonElement e)
     {
