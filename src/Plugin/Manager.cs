@@ -19,6 +19,7 @@ internal sealed partial class Manager
     internal bool HasToken => GitHub.HasToken;
     private readonly string archiveRoot;
     private readonly string pluginRoot;
+    private readonly string profileRoot;
     internal StateStore Store { get; }
     internal GitHubClient GitHub { get; }
     private readonly SemaphoreSlim mutations = new(1, 1);
@@ -46,6 +47,7 @@ internal sealed partial class Manager
         string data = context.CurrentPluginMetadata.PluginSettingsDirectoryPath;
         if (string.IsNullOrWhiteSpace(data)) throw new InvalidOperationException("Flow did not supply the plugin settings directory.");
         Store = new StateStore(data);
+        profileRoot = Path.Combine(data,"portable-profiles");
         archiveRoot = Path.Combine(data, "archives");
         Directory.CreateDirectory(archiveRoot);
         if ((File.GetAttributes(archiveRoot) & FileAttributes.ReparsePoint) != 0)
@@ -362,17 +364,22 @@ internal sealed partial class Manager
         return (true,matches);
     }
 
-    internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true)
+    internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true, string? expectedId = null, Version? expectedVersion = null, CancellationToken cancellationToken = default)
     {
         var source = Require(repo);
         ValidateReleaseAsset(source,release,asset);
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
             await GitHub.DownloadAsync(repo, asset, raw, timeout.Token);
             var manifest = await Task.Run(() => Packages.Normalize(raw, normalized));
+            timeout.Token.ThrowIfCancellationRequested();
             ValidateIdentity(source, manifest);
+            if (expectedId != null && manifest.ID != expectedId) throw new InvalidDataException("Profile plugin ID differs from release manifest.");
+            if (expectedVersion != null && Versions.Parse(manifest.Version) != expectedVersion)
+                throw new InvalidDataException("Profile version differs from release manifest.");
             var existing = Installed(manifest.ID);
             if (string.Equals(manifest.ID, ownId, StringComparison.OrdinalIgnoreCase) && existing == null)
                 throw new InvalidOperationException("The running manager is not registered in Flow's loaded plugins. Restart Flow before updating it.");

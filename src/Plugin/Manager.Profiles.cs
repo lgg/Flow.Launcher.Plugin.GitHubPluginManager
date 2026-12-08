@@ -1,0 +1,321 @@
+using Flow.Launcher.Plugin;
+using GitHubPluginManager.Core;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Windows;
+
+namespace Flow.Launcher.Plugin.GitHubPluginManager;
+
+internal sealed record ProfileStep(ProfilePlugin Plugin,string Action,string Detail,bool Allowed);
+internal sealed record ProfileResult(string Key,string Action,string Status,string Detail);
+internal sealed record SavedProfile(string Name,string Location,string? LastAppliedRevision = null);
+internal sealed record ProfileJournal(string Revision,PortableProfile Profile,ProfileResult[] Results,string[] Selected);
+
+internal sealed partial class Manager
+{
+    private static readonly JsonSerializerOptions ProfileStateJson = new() { WriteIndented = true, MaxDepth = 40 };
+    private string ProfileStatePath(string name)
+    {
+        Directory.CreateDirectory(profileRoot);
+        return Profiles.SafeLocalPath(profileRoot,name);
+    }
+    private void SaveProfileState<T>(string name,T value)
+    {
+        string path = ProfileStatePath(name), temp = path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            using (var stream = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            { JsonSerializer.Serialize(stream,value,ProfileStateJson); stream.Flush(true); }
+            File.Move(temp,path,true);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+    private T? ReadProfileState<T>(string name)
+    {
+        var path = ProfileStatePath(name);
+        if (!File.Exists(path)) return default;
+        if (new FileInfo(path).Length > Profiles.MaxTotal) throw new InvalidDataException("Profile state exceeds size limit.");
+        return JsonSerializer.Deserialize<T>(File.ReadAllBytes(path),ProfileStateJson);
+    }
+    internal SavedProfile[] SavedProfiles() => ReadProfileState<SavedProfile[]>("saved.json") ?? [];
+    internal void SaveProfileReference(string name,string location)
+    {
+        name = name.Trim(); location = location.Trim();
+        if (name.Length is < 1 or > 100 || location.Length is < 1 or > 2048 || name.Any(char.IsControl) || location.Any(char.IsControl))
+            throw new InvalidDataException("Enter a valid profile name and location.");
+        if (!Path.IsPathFullyQualified(location)) ProfileReference.Parse(location);
+        var previous = SavedProfiles();
+        var existing = previous.FirstOrDefault(x=>x.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+        var entries = previous.Where(x=>!x.Name.Equals(name,StringComparison.OrdinalIgnoreCase)).Append(
+            new SavedProfile(name,location,existing?.Location == location ? existing.LastAppliedRevision : null)).OrderBy(x=>x.Name).ToArray();
+        if (entries.Length > 100) throw new InvalidDataException("Too many saved profiles.");
+        SaveProfileState("saved.json",entries);
+    }
+    internal void RemoveProfileReference(string name) =>
+        SaveProfileState("saved.json",SavedProfiles().Where(x=>!x.Name.Equals(name,StringComparison.OrdinalIgnoreCase)).ToArray());
+    internal async Task<LoadedProfile> LoadProfile(string location,CancellationToken token)
+    {
+        location = location.Trim();
+        if (Path.IsPathFullyQualified(location)) return await Profiles.LoadLocalAsync(location,token);
+        return await GitHub.LoadProfileAsync(ProfileReference.Parse(location),token);
+    }
+
+    internal PortableProfile ExportProfile()
+    {
+        var local = LocalInventory();
+        var catalog = api.GetPluginManifest() ?? [];
+        var sources = Store.Snapshot();
+        var metadata = UniqueMetadata(api.GetAllPlugins().Select(x=>x.Metadata))
+            .Where(x=>Packages.ValidId(x.ID)).GroupBy(x=>x.ID,StringComparer.OrdinalIgnoreCase)
+            .Where(x=>x.Count()==1).ToDictionary(x=>x.Key,x=>x.Single(),StringComparer.OrdinalIgnoreCase);
+        var result = new List<ProfilePlugin>();
+        foreach (var row in local)
+        {
+            if (!Packages.ValidId(row.Id) || !metadata.TryGetValue(row.Id,out var plugin)) continue;
+            var bound = sources.FirstOrDefault(s=>string.Equals(s.PluginId,row.Id,StringComparison.OrdinalIgnoreCase));
+            var matches = catalog.Where(c=>string.Equals(c.ID,row.Id,StringComparison.OrdinalIgnoreCase)).ToArray();
+            string kind = row.Status == "Built-in" ? "builtin" : !row.UserPlugin ? "manual" : bound != null ? "github" :
+                matches.Length == 1 && row.CandidateRepo != null && row.CandidateRepo == (Inventory.Candidate(matches[0].UrlSourceCode) ?? Inventory.Candidate(matches[0].Website)) ? "store" : "manual";
+            bool github = kind == "github";
+            result.Add(new(row.Id,row.Name,kind,row.Id,github ? bound!.Repo : null,
+                kind is "github" or "store" ? "latest" : null,
+                github ? row.Managed ? "managed" : "bind" : null,
+                github ? bound!.Prerelease : null,github ? bound!.AssetPattern : null,
+                kind == "manual" ? null : !plugin.Disabled,
+                kind == "manual" ? null : plugin.ActionKeywords?.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()));
+        }
+        foreach (var source in sources.Where(s=>!result.Any(p=>p.Repository == s.Repo || s.PluginId != null && string.Equals(p.Id,s.PluginId,StringComparison.OrdinalIgnoreCase))))
+            result.Add(new(source.PluginId ?? source.Repo,source.Name ?? source.Repo,"github",source.PluginId,source.Repo,"latest",
+                "track",source.Prerelease,source.AssetPattern,Install:false));
+        return new(1,"Flow Launcher setup",result.OrderBy(p=>p.Key,StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    internal async Task<List<ProfileStep>> PlanProfile(PortableProfile profile,CancellationToken token)
+    {
+        Profiles.Validate(profile);
+        if (profile.Plugins.Any(p=>p.Source=="store") && (api.GetPluginManifest()?.Count ?? 0)==0)
+            await api.UpdatePluginManifestAsync(false,token);
+        var result = new List<ProfileStep>();
+        foreach (var entry in profile.Plugins.OrderBy(p=>string.Equals(p.Id,ownId,StringComparison.OrdinalIgnoreCase)))
+        {
+            token.ThrowIfCancellationRequested();
+            try { result.Add(await PlanEntry(entry,token)); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) { result.Add(new(entry,"Conflict",ex.Message,false)); }
+        }
+        return result;
+    }
+
+    private async Task<ProfileStep> PlanEntry(ProfilePlugin entry,CancellationToken token)
+    {
+        ProfileStep Step(string action,string detail,bool allowed=true) => new(entry,action,detail,allowed);
+        if (entry.Source == "manual") return Step("Unsupported","Install or configure this plugin manually.",false);
+        if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase))
+            return Step("Keep","The running manager is not modified by a profile; use ghpm self.",false);
+        var installed = Installed(entry.Id);
+        if (entry.Id != null && Modified(entry.Id)) return Step("Restart","Apply pending host changes before continuing.",false);
+        if (entry.Source == "builtin")
+        {
+            if (installed == null || !BuiltInIds.Contains(installed.ID)) return Step("Conflict","Built-in ID is not available.",false);
+            return PreferenceStep(entry,installed);
+        }
+        if (installed != null) EnsureUserPlugin(installed);
+        var bound = Store.Snapshot().FirstOrDefault(s=>entry.Id != null && string.Equals(s.PluginId,entry.Id,StringComparison.OrdinalIgnoreCase));
+        if (entry.Source == "store")
+        {
+            if (bound != null) return Step("Conflict","Already linked to GitHub: "+bound.Repo+". Store replacement is not automatic.",false);
+            var match = StoreCatalog(entry.Id!);
+            if (installed != null)
+            {
+                var website = Inventory.Candidate(installed.Website);
+                var catalogRepo = Inventory.Candidate(match.UrlSourceCode) ?? Inventory.Candidate(match.Website);
+                if (website != null && catalogRepo != null && website != catalogRepo)
+                    return Step("Review replacement","Installed source differs from catalog. Keep it or replace manually.",false);
+                return PreferenceStep(entry,installed);
+            }
+            if (entry.Install == false) return Step("Keep","Profile does not request installation.",false);
+            if (entry.Version is not (null or "latest") && Versions.Parse(entry.Version) != Versions.Parse(match.Version))
+                return Step("Conflict","Requested Store version is not in the current catalog.",false);
+            return Step("Install from Store",match.Name+" · "+match.Version);
+        }
+        var repo = entry.Repository!;
+        var source = Store.Find(repo);
+        if (source?.Pending != null || bound?.Pending != null) return Step("Recovery pending","Finish the existing recovery before applying a profile.",false);
+        if (bound != null && bound.Repo != repo || source?.PluginId != null && entry.Id != null && source.PluginId != entry.Id)
+            return Step("Conflict","Plugin ID or repository is already bound elsewhere.",false);
+        bool configDiff = source == null || source.Prerelease != (entry.Prerelease ?? false) || source.AssetPattern != entry.AssetPattern;
+        if (entry.Install == false || entry.Management == "track")
+            return configDiff ? Step("Track","Save source and release policy without installing.") : Step("Skip","Source already tracked.",false);
+        var requested = (source ?? new Source(repo)) with { Prerelease = entry.Prerelease ?? false,AssetPattern=entry.AssetPattern };
+        var selection = await ProfileRelease(requested,entry,token);
+        if (selection?.Assets.Count != 1) return Step("Conflict","No unique compatible release ZIP. Set the asset filter or select a tag.",false);
+        string tag = selection.Release.Tag;
+        if (installed == null) return Step("Install from GitHub",repo+" · "+tag);
+        if (source?.PluginId == null)
+            return Step(entry.Management == "bind" ? "Bind" : "Adopt","Verify ID against "+tag+"; keep installed files unchanged.");
+        var current = Versions.Parse(installed.Version);
+        var target = Versions.Parse(tag,true);
+        if (current != null && target != null && target > current)
+            return Step("Update",installed.Version+" → "+tag+" from linked source.");
+        if (entry.Management == "managed" && !source.Adopted && !IsManaged(installed,source))
+            return Step("Adopt","Accept installed build without reinstalling; verify when matching.");
+        if (configDiff) return Step("Configure","Update source release policy; retain installed files.");
+        return PreferenceStep(entry,installed);
+    }
+
+    private static ProfileStep PreferenceStep(ProfilePlugin entry,PluginMetadata installed)
+    {
+        bool keywords = entry.ActionKeywords != null &&
+            !new HashSet<string>(installed.ActionKeywords ?? [],StringComparer.OrdinalIgnoreCase).SetEquals(entry.ActionKeywords);
+        if (keywords || entry.Enabled.HasValue && entry.Enabled.Value == installed.Disabled || entry.Settings is { Length: > 0 })
+            return new(entry,"Review preferences","Installed "+installed.Version+" · review keyword, enabled state and selected settings changes.",true);
+        return new(entry,"Skip","Already installed; no selected changes.",false);
+    }
+
+    private UserPlugin StoreCatalog(string id)
+    {
+        var matches = (api.GetPluginManifest() ?? []).Where(x=>string.Equals(x.ID,id,StringComparison.OrdinalIgnoreCase)).ToList();
+        if (matches.Count != 1 || matches[0].ID != id) throw new InvalidOperationException("No unique exact native Store catalog ID.");
+        return matches[0];
+    }
+    private Task<Selection?> ProfileRelease(Source source,ProfilePlugin entry,CancellationToken token) =>
+        entry.Version is null or "latest" ? Latest(source,false,token) : GitHub.TaggedAsync(source,entry.Version,architecture,token);
+
+    internal async Task<ProfileResult[]> ApplyProfile(LoadedProfile bundle,IReadOnlyCollection<string> selected,Action<ProfileResult> progress,CancellationToken token)
+    {
+        Profiles.Validate(bundle.Profile);
+        var results = new List<ProfileResult>();
+        void Record(ProfileResult result)
+        {
+            results.Add(result);
+            SaveProfileState("last-apply.json",new ProfileJournal(bundle.Revision,bundle.Profile,results.ToArray(),selected.ToArray()));
+            progress(result);
+        }
+        // Persist the reviewed flattened bundle so a new session can re-plan, never blindly replay actions.
+        Profiles.Export(ProfileStatePath("last-profile.zip"),bundle);
+        SaveProfileState("last-apply.json",new ProfileJournal(bundle.Revision,bundle.Profile,[],selected.ToArray()));
+        foreach (var entry in bundle.Profile.Plugins.Where(e=>selected.Contains(e.Key)).OrderBy(e=>string.Equals(e.Id,ownId,StringComparison.OrdinalIgnoreCase)))
+        {
+            token.ThrowIfCancellationRequested();
+            string action = "Review";
+            try
+            {
+                var step = await PlanEntry(entry,token);
+                action = step.Action;
+                if (!step.Allowed) { Record(new(entry.Key,action,action=="Skip"?"Satisfied":"Skipped",step.Detail)); continue; }
+                string? detail = await ExecuteProfileStep(step,token);
+                Record(new(entry.Key,action,detail == null ? "Applied" : "Review",detail ?? "Operation completed."));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) { Record(new(entry.Key,action,"Failed",ex.Message)); }
+        }
+        return results.ToArray();
+    }
+    internal async Task<LoadedProfile> ResumeProfile(CancellationToken token)
+    {
+        var journal = ReadProfileState<ProfileJournal>("last-apply.json") ?? throw new InvalidOperationException("No previous profile application.");
+        var bundle = await Profiles.LoadLocalAsync(ProfileStatePath("last-profile.zip"),token);
+        return bundle with { Revision = journal.Revision };
+    }
+    private async Task<string?> ExecuteProfileStep(ProfileStep step,CancellationToken token)
+    {
+        var entry = step.Plugin;
+        if (step.Action == "Install from Store")
+        {
+            await InstallStore(entry,token);
+            return "Installed; restart and review remaining preferences.";
+        }
+        if (step.Action == "Review preferences")
+            return ApplyPreferences(entry);
+        var repo = entry.Repository!;
+        var source = Store.Find(repo) ?? new Source(repo);
+        if (source.Pending != null) throw new InvalidOperationException("Source has pending operation.");
+        var requested = source with { Prerelease=entry.Prerelease??false,AssetPattern=entry.AssetPattern };
+        if (step.Action is "Track" or "Configure")
+        {
+            Store.Put(requested); GitHub.Invalidate(repo);
+            return step.Action == "Configure" ? ApplyPreferences(entry) : null;
+        }
+        var selection = await ProfileRelease(requested,entry,token);
+        if (selection?.Assets.Count != 1) throw new InvalidOperationException("Release selection changed.");
+        token.ThrowIfCancellationRequested();
+        // Source settings are an approved independent change; package identity still gates every install/bind.
+        Store.Put(requested);
+        var asset = selection.Assets[0];
+        if (step.Action == "Bind")
+        {
+            if (!await BindExisting(repo,selection.Release,asset,entry.Id)) return "Binding was declined or no installed match was found.";
+            return ApplyPreferences(entry);
+        }
+        if (step.Action == "Adopt")
+        {
+            if (!await AdoptExisting(repo,selection.Release,asset,entry.Id)) return "Adoption was declined or no installed match was found.";
+            return ApplyPreferences(entry);
+        }
+        if (!await Apply(repo,selection.Release,asset,false,false,entry.Id,
+            entry.Version is null or "latest" ? null : Versions.Parse(entry.Version,true),token))
+            return "No installation/update performed; check the package or approval.";
+        return "Package staged. Restart Flow Launcher, then review the profile again.";
+    }
+    private async Task InstallStore(ProfilePlugin entry,CancellationToken token)
+    {
+        var item = StoreCatalog(entry.Id!);
+        if (Installed(entry.Id) != null || Modified(entry.Id) ||
+            Store.Snapshot().Any(s=>string.Equals(s.PluginId,entry.Id,StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Installed state changed; check the profile again.");
+        if (!Uri.TryCreate(item.UrlDownload,UriKind.Absolute,out var uri) || uri.Scheme!="https" || uri.UserInfo.Length!=0 || !uri.IsDefaultPort)
+            throw new InvalidDataException("Native catalog download URL is not HTTPS.");
+        string raw=NewArchive(),normalized=NewArchive();
+        try
+        {
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            // Use the host download API and the catalog URL, never a URL supplied by the profile.
+            await using (var input=await api.HttpGetStreamAsync(item.UrlDownload,timeout.Token))
+            await using (var output=new FileStream(raw,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                byte[] buffer=new byte[81920]; long size=0; int n;
+                while ((n=await input.ReadAsync(buffer,timeout.Token))>0)
+                { size+=n; if(size>Releases.MaxArchiveBytes) throw new InvalidDataException("Store ZIP too large."); await output.WriteAsync(buffer.AsMemory(0,n),timeout.Token); }
+            }
+            var manifest=await Task.Run(()=>Packages.Normalize(raw,normalized));
+            if (manifest.ID!=entry.Id || manifest.ID!=item.ID || BuiltInIds.Contains(manifest.ID) || manifest.ID==ownId ||
+                Versions.Parse(manifest.Version)!=Versions.Parse(item.Version) ||
+                entry.Version is not (null or "latest") && Versions.Parse(manifest.Version)!=Versions.Parse(entry.Version))
+                throw new InvalidDataException("Native Store ZIP does not match the reviewed catalog ID/version.");
+            timeout.Token.ThrowIfCancellationRequested();
+            EnsureDestinationAvailable(manifest);
+            if (Installed(entry.Id)!=null || Modified(entry.Id)) throw new InvalidOperationException("Plugin installation state changed.");
+            if (!api.InstallPlugin(item with { LocalInstallPath=normalized,Name=manifest.Name,Version=manifest.Version },normalized))
+                throw new InvalidOperationException("Flow Launcher refused native Store installation.");
+        }
+        finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
+    }
+    private string? ApplyPreferences(ProfilePlugin entry)
+    {
+        var installed = Installed(entry.Id);
+        if (installed == null || Modified(entry.Id)) return "Restart or install before restoring preferences.";
+        var remaining = new List<string>();
+        if (entry.ActionKeywords != null)
+        {
+            var desired = new HashSet<string>(entry.ActionKeywords,StringComparer.OrdinalIgnoreCase);
+            var current = new HashSet<string>(installed.ActionKeywords??[],StringComparer.OrdinalIgnoreCase);
+            var other = UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata))
+                .Where(p=>!string.Equals(p.ID,installed.ID,StringComparison.OrdinalIgnoreCase))
+                .SelectMany(p=>p.ActionKeywords??[]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var conflicts = desired.Except(current).Where(k=>k!="*" && other.Contains(k)).ToArray();
+            if (conflicts.Length>0) remaining.Add("Keyword conflict: "+string.Join(", ",conflicts));
+            else
+            {
+                foreach(var keyword in desired.Except(current)) api.AddActionKeyword(installed.ID,keyword);
+                foreach(var keyword in current.Except(desired)) api.RemoveActionKeyword(installed.ID,keyword);
+                api.SaveAppAllSettings();
+            }
+        }
+        // No public enable/disable API: do not mutate the host's internal settings model.
+        if (entry.Enabled.HasValue && entry.Enabled.Value==installed.Disabled) remaining.Add("Change enabled state in Flow Launcher settings.");
+        if (entry.Settings is { Length: > 0 }) remaining.Add("Selected settings require offline restore review.");
+        return remaining.Count==0 ? null : string.Join(" ",remaining);
+    }
+}

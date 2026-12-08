@@ -276,7 +276,7 @@ internal sealed partial class Manager
             (errors.Count == 0 ? "" : " First error: " + errors[0]));
     }
 
-    internal void OpenManagerWindow()
+    internal void OpenManagerWindow(string? profileView = null)
     {
         _ = OnUi(() =>
         {
@@ -286,6 +286,7 @@ internal sealed partial class Manager
                 if (managerWindow.WindowState == WindowState.Minimized) managerWindow.WindowState = WindowState.Normal;
                 if (managerWindow.WindowState == WindowState.Normal) WindowPlacement.EnsureVisible(managerWindow);
                 managerWindow.Activate();
+                if (profileView != null && managerWindow is ManagerWindow existing) existing.OpenProfiles(profileView);
                 return;
             }
             var window = new ManagerWindow(this,api);
@@ -295,6 +296,7 @@ internal sealed partial class Manager
             window.Show();
             WindowPlacement.Center(window,monitor);
             window.Activate();
+            if (profileView != null) window.OpenProfiles(profileView);
         });
     }
 }

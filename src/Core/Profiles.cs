@@ -119,8 +119,10 @@ public static class Profiles
                     throw new InvalidDataException("Invalid or duplicate GitHub source.");
                 if (entry.Management is not (null or "track" or "bind" or "managed"))
                     throw new InvalidDataException("Unknown management intent.");
-                if (entry.Id == null && entry.Install != false && entry.Management == "track")
-                    throw new InvalidDataException("Unbound track-only entry cannot request installation.");
+                if (entry.Id == null && (entry.Enabled != null || entry.ActionKeywords != null || entry.Settings is { Length: > 0 }))
+                    throw new InvalidDataException("Unbound source cannot contain local plugin preferences.");
+                if (entry.Id == null && entry.Install != false)
+                    throw new InvalidDataException("An installable GitHub entry requires an exact plugin ID; use install:false for track-only sources.");
                 Releases.AssetFilter(entry.AssetPattern);
             }
             else if (entry.Id == null || entry.Repository != null || entry.Management != null ||
@@ -134,7 +136,7 @@ public static class Profiles
                 keywords.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keywords.Length)
                 throw new InvalidDataException("Invalid or duplicate action keyword.");
             var files = entry.Settings ?? [];
-            if (files.Length > 30 || files.Select(s => s.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length)
+            if (files.Length > 30 || files.Any(s=>s == null) || files.Select(s => s.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length)
                 throw new InvalidDataException("Duplicate or too many settings files.");
             foreach (var file in files)
             {
