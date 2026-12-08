@@ -76,7 +76,7 @@ ghpm source owner/repo
 
 Tracking does not install code. Select the compatible release package, review its plugin identity and approve installation if you trust the source. Use `ghpm bind owner/repo` to link an existing installation for tracking, or `ghpm adopt owner/repo` to accept the installed build for future managed updates. Neither reinstalls the plugin; adoption does not prove the installed build's origin.
 
-To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). When the check finishes, select **Review results** in the notification or repeat the command, then choose the release ZIP. Checks and downloads report their status; tracking alone never installs a plugin.
+To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). The open launcher automatically replaces the checking status with the results when the check finishes. Choose the release ZIP directly. If you have switched to another query, the **Review results** notification lets you return to the completed check. Checks and downloads report their status; tracking alone never installs a plugin.
 
 Check for updates with `ghpm updates`, or prepare eligible batch updates with `ghpm update all`.
 
@@ -180,11 +180,12 @@ For all commands, options and recovery steps, see the [usage guide](docs/usage.m
 ## Safety and limitations
 
 - Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. Verification of installed release files rejects unexpected payloads; only bounded, non-binary UTF-8 diagnostic logs directly under `logs/` may be excluded. These checks do not prove that plugin code is trustworthy.
-- Failed forward updates restore the previous source binding when the original package is demonstrably intact. If Flow may have partially installed a package, both archives and the recovery journal are retained for review and resume.
+- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks the staged files before finalizing a successful operation.
+- Verified package status is rechecked against the saved ZIP and invalidated when installed files change. Flow's existing native description bindings may still need reopening.
 - The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
 - GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
 - Only eligible JSON settings and approved raster icons are portable. Credentials, history, caches, other binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.
-- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot downgrade or replace itself this way. Offline settings restore requires Flow Launcher to be closed; the helper reserves Flow's per-user startup mutex while writing settings.
+- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot downgrade or replace itself this way. Offline settings restore requires Flow Launcher to be closed; the helper reserves Flow's per-user startup mutex and checks for external changes before and after each write. Flow reads its initial settings before acquiring that mutex, so do not start it during restore.
 
 ## Documentation
 

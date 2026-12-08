@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.6
+
+- Refresh open Flow Launcher result rows when release review starts, succeeds, fails or becomes stale via `IResultUpdated`, without replacing unrelated queries.
+- Scope single-source review cache validity to the reviewed repository and credentials; ignore unrelated preferences and source edits.
+- Revalidate installed package receipts and invalidate verification when installed files change; move inventory verification off the UI thread.
+- Journal first GitHub installations and native Store installations/updates; verify staged files after host success and retain recovery state on partial failures.
+- Guard old/new package directories during cancel, resume and backup recovery; add native Store recovery commands without creating GitHub bindings.
+- Check offline settings immediately before replacement, read back written bytes and verify all targets before finalizing the journal.
+- Add regression coverage for live result events, changed queries, first-install and native recovery, and external settings drift.
+
 ## 1.5.5
 
 - Verify installed package directory contents, excluding only bounded UTF-8 diagnostic logs from release verification; compare backup contents exactly.

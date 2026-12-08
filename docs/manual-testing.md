@@ -39,7 +39,7 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 ## Nonblocking launcher release review
 
 - Type `ghpm install owner/repo` for an untracked public source. Expect an immediate Track and check action, not an empty or indefinitely loading result. Select it and verify tracking without installation.
-- While GitHub is slow, enter another launcher query; the check continues independently. Repeat the command to see checking status. Select Review results from the completion notification, or repeat the command, and verify the release ZIP and version.
+- Enter `ghpm source owner/repo`, choose Check GitHub releases and leave the launcher open. The checking row must automatically become the release results (or an error/retry row) without retyping the command. Repeat for install/update and an untracked source. While a check is running, switch to another query; the completed result must not replace the new query. Returning through the notification or re-entering the original command should display the cached result.
 - Select a package and verify the download/validation notification, confirmation where required, and restart prompt after a successful install or update.
 - Repeat for an existing tracked source and `ghpm update`. Disconnect GitHub or simulate a timeout: an actionable failure and retry action must appear; reconnect and retry. Multiple selections of an in-flight check must not start duplicate requests.
 
@@ -50,3 +50,11 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - Change a source policy while a release check is running: expect an explicit refresh notification and no stale install action. Track a new source while verification of other installed packages is active: release checking must not wait for the label refresh.
 - Verify a structurally plausible but undecodable raster is rejected. Test ordinary PNG, JPEG, GIF (including frames) and BMP import/export.
 - During offline settings restore, attempt to start Flow: normal startup is refused while the helper holds the per-user mutex. After completion, Flow starts normally. If the host is detected, stop writes and retain the transaction journal.
+
+## Live review and recovery regressions
+
+- Configure an unrelated repository and toggle notifications: a completed single-source review must stay available. Change the reviewed source and confirm stale results cannot install a package.
+- Refuse a first installation cleanly, then simulate a partially copied directory. Confirm a persistent journal and saved ZIP remain only for the uncertain failure; resume after resolving the conflict, or cancel only when the staged target is absent.
+- For a native Store profile, exercise the same clean/partial update failure, restart, resume and backup recovery. Ensure no GitHub binding is created and neither recovery mode clears a journal while conflicting directories remain.
+- Change a verified installed DLL and verify the status is invalidated even before an explicit label rescan. Reopen the native Plugins window if its description binding has not refreshed.
+- Change a settings file after a staged replacement. Confirm readback detects the conflict, preserves the external change and does not mark the journal complete. Flow reads initial settings before its mutex; keep the host closed for the entire transaction.
