@@ -11,7 +11,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     private PluginInitContext context = null!;
     private Manager? manager;
     private string? startupError;
-    private sealed record ReviewKey(string Keyword, string Command, Source? Source, long Credentials, long StateRevision);
+    private sealed record ReviewKey(string Keyword, string Command, Source? Source, long Credentials, long StateRevision,string LocalState);
     private int disposed;
     public event ResultUpdatedEventHandler? ResultsUpdated;
     private sealed record ReviewView(Query Query, CancellationToken Token, string Keyword, string Command);
@@ -21,10 +21,11 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     private long ReviewRevision(string command,Source? source) =>
         Aggregate(command)?manager!.Store.SourceRevision:source==null?0:manager!.Store.RepositoryRevision(source.Repo);
     private ReviewKey ReviewIdentity(string keyword,string command,Source? source) =>
-        new(keyword,command,source,manager!.GitHub.CredentialGeneration,ReviewRevision(command,source));
+        new(keyword,command,source,manager!.GitHub.CredentialGeneration,ReviewRevision(command,source),manager.ReviewLocalState(Aggregate(command)?null:source));
     private bool IsCurrent(ReviewKey key) => manager != null &&
         key.Credentials == manager.GitHub.CredentialGeneration &&
         key.StateRevision==ReviewRevision(key.Command,key.Source) &&
+        key.LocalState==manager.ReviewLocalState(Aggregate(key.Command)?null:key.Source) &&
         (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
     private void ObserveReview(Query query,CancellationToken token,string keyword,string command) =>
         Volatile.Write(ref activeReview,new ReviewView(query,token,keyword,command.Trim()));
@@ -389,7 +390,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         }
         if (manager.Modified(source.PluginId))
             return [Navigate(keyword, "Restart required", repo, "restart", 200)];
-        var state = manager.DescribeSource(source,manager.LocalInventory());
+        var state = manager.DescribeSource(source,manager.LocalInventoryFor(source));
         if (state.Status == "Blocked")
             return [Info("[Blocked] " + state.Name,state.Detail)];
         var existing = manager.Installed(source.PluginId);

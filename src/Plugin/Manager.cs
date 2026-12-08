@@ -471,6 +471,7 @@ internal sealed partial class Manager
                     Modified(existing.ID) || Require(repo) != source)
                     throw new InvalidOperationException("Plugin or source changed while preparing the backup. Review again.");
                 EnsureUserPlugin(fresh);
+                await EnsureOriginalUnchanged(fresh,backupForUpdate,source,timeout.Token);
                 EnsureDestinationAvailable(manifest);
                 var journal = ToPending(normalized,manifest,"update") with
                 {

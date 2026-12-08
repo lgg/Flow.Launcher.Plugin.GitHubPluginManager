@@ -59,10 +59,11 @@ internal sealed partial class Manager
     private async Task<bool> NativeOriginalIntact(NativeOperation op,PluginMetadata? installed,Manifest target)
     {
         if(Modified(op.Package.PluginId)||PathPresent(Destination(target)))return false;
-        if(op.Original==null)return installed==null;
+        if(op.Original==null){EnsureNoOtherPackageDirectories(op.Package.PluginId);return installed==null;}
         if(installed==null||installed.Version!=op.Original.Version||
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(installed.PluginDirectory)).Equals(op.OriginalDirectory,StringComparison.OrdinalIgnoreCase))return false;
         EnsureUserPlugin(installed);
+        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
         var original=VerifiedArchive(op.Original.FileName,op.Original.Sha256);
         return await Task.Run(()=>Packages.MatchesDirectory(original,installed.PluginDirectory));
     }

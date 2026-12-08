@@ -22,6 +22,7 @@ internal sealed partial class Manager
         if (staged.Pending?.Prior is not { } prior ||
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)).Equals(prior.OriginalDirectory,StringComparison.OrdinalIgnoreCase)) return false;
         if (staged.Backup is not { } backup || existing.Version != backup.Version) return false;
+        EnsureNoOtherPackageDirectories(existing.ID,existing.PluginDirectory);
         var archive = VerifiedArchive(backup.FileName,backup.Sha256);
         return await Task.Run(() => Packages.MatchesDirectory(archive,existing.PluginDirectory));
     }
@@ -96,6 +97,7 @@ internal sealed partial class Manager
                 return;
             }
             EnsureDestinationAvailable(manifest);
+            EnsureNoOtherPackageDirectories(manifest.ID);
             await CompleteInitialInstall(source,manifest,input,true);
         }
         finally { DeleteTemporary(normalized); }

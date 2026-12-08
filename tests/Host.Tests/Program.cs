@@ -283,10 +283,18 @@ try
     manager=new Manager(context,github);
     Check(manager.Require(repo).Pending?.Kind=="update","forward update journal survives restart");
     await manager.Resume(repo);
-    Check(manager.Require(repo).Pending==null && manager.Require(repo).Receipt?.Version=="2.0.0","forward recovery retries native update and finalizes receipt");
+    Check(manager.Require(repo).Pending?.AwaitingRestart==true,"forward recovery waits for restart before finalizing receipt");
     Check(manager.Require(repo).Backup?.Version == "1.0.0","previous version backup");
     Check(File.Exists(Path.Combine(manager.Archives,manager.Require(repo).Backup!.FileName)),"backup ZIP exists");
+    flow.KeepMarkedDirectories=true;
     flow.Restart();
+    await manager.ReconcileAfterStartup();
+    Check(manager.Require(repo).Pending?.AwaitingRestart==true,"failed cleanup keeps update journal even with new version loaded");
+    await Reject(()=>manager.Resume(repo),"resume blocks remaining old directory");
+    flow.KeepMarkedDirectories=false;
+    flow.Restart();
+    await manager.ReconcileAfterStartup();
+    Check(manager.Require(repo).Pending==null&&manager.Require(repo).Receipt?.Version=="2.0.0","post-restart cleanup finalizes receipt");
     Check(manager.Installed(id)?.Version == "2.0.0" && File.ReadAllText(data) == "preserve","updated version and data");
     var malicious = Publish(repo,"3.0.0","e4e67aa6-4f97-417d-a69f-9f099a9f91e2");
     await Reject(() => manager.Apply(repo,malicious.Release,malicious.Asset,false),"pinned ID mismatch");
@@ -294,6 +302,11 @@ try
     await manager.Rollback(repo);
     Check(manager.Require(repo).Pending?.Version == "1.0.0" && flow.Modified.Contains(id),"rollback journal written before restart");
     await Reject(() => manager.Resume(repo),"cannot resume before restart");
+    flow.KeepMarkedDirectories=true;
+    flow.Restart();
+    await Reject(()=>manager.Resume(repo),"rollback refuses unloaded leftover original directory");
+    await Reject(()=>manager.Recover(repo),"rollback recover refuses leftover original directory");
+    flow.KeepMarkedDirectories=false;
     flow.Restart();
     // Simulate process restart: state is read from disk by a fresh Manager instance.
     manager = new Manager(context,github);
@@ -341,7 +354,8 @@ try
     await manager.UpdateAll();
     Check(flow.Modified.Contains(id),"batch update stages newer bound package");
     flow.Restart();
-    Check(manager.Installed(id)?.Version == "3.0.0","batch update loaded");
+    await manager.ReconcileAfterStartup();
+    Check(manager.Installed(id)?.Version == "3.0.0"&&manager.Require(fork).Pending==null,"batch update loaded and finalized");
     Check(File.ReadAllText(data) == "preserve","separate data retained in all operations");
     // Simulate the manager's first installed version in Flow, then exercise its actual self-update path.
     var selfOld = Publish(Manager.SelfRepo,"1.0.0",Manager.SelfId,"GitHub Plugin Manager");
@@ -354,7 +368,8 @@ try
     Check(flow.Modified.Contains(Manager.SelfId),"self update prepared through host update API");
     Check(manager.Require(Manager.SelfRepo).Backup?.Version == "1.0.0","self update keeps rollback ZIP");
     flow.Restart();
-    Check(manager.Installed(Manager.SelfId)?.Version == "1.2.0","self update loads newer version");
+    await manager.ReconcileAfterStartup();
+    Check(manager.Installed(Manager.SelfId)?.Version == "1.2.0"&&manager.Require(Manager.SelfRepo).Pending==null,"self update loads newer version and finalizes");
 
     const string token = "github_pat_fixture_local_encryption_123456";
     Check(await manager.SaveToken(token,default) == "fixture-user","verify and save PAT");
@@ -545,9 +560,20 @@ try
     Directory.Delete(Path.Combine(profile,"Plugins","NativeFixture-2.0.0"),true);
     manager=new Manager(context,github);
     Check(manager.NativePendingFor(nativeId)!=null,"native recovery survives restart");
+    var noInstall=nativeProfile with{Plugins=[nativeProfile.Plugins[0] with{Install=false}]};
+    var pinned=nativeProfile with{Plugins=[nativeProfile.Plugins[0] with{Version="1.0.0"}]};
+    Check(!(await manager.PlanProfile(noInstall,default)).Single(x=>x.Plugin.Id==nativeId).Allowed&&
+        !(await manager.PlanProfile(pinned,default)).Single(x=>x.Plugin.Id==nativeId).Allowed,"native pending operations respect profile install and version restrictions");
     await manager.ResumeNative(nativeId);
-    Check(manager.NativePendingFor(nativeId)==null&&flow.Modified.Contains(nativeId),"native resume stages verified saved package");
+    Check(manager.NativePendingFor(nativeId)?.AwaitingRestart==true&&flow.Modified.Contains(nativeId),"native resume retains journal until restart");
+    flow.KeepMarkedDirectories=true;
     flow.Restart();
+    await manager.ReconcileAfterStartup();
+    Check(manager.NativePendingFor(nativeId)!=null,"native failed cleanup retains journal");
+    flow.KeepMarkedDirectories=false;
+    flow.Restart();
+    await manager.ReconcileAfterStartup();
+    Check(manager.NativePendingFor(nativeId)==null,"native journal finalizes after verified cleanup");
     var badProfile=portableProfile with{Plugins=[new("bad","Mismatch","github","aabbccdd-wrong-plugin","owner/profileplugin","latest","managed")]};
     Check((await manager.PlanProfile(badProfile,default)).Any(s=>s.Action=="Conflict"),"profile mismatch is blocked");
     var cancelProfile=new PortableProfile(1,"Cancelled",[new("cancelled","Cancelled","github",Repository:"owner/cancelled",Management:"track",Install:false)]);
@@ -724,8 +750,20 @@ public class FakeFlow : DispatchProxy
     public Dictionary<string,PluginMetadata> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Modified { get; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,PluginMetadata?> pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> markedDirectories=new(StringComparer.OrdinalIgnoreCase);
+    public bool KeepMarkedDirectories;
+    private void MarkForRemoval(string directory)
+    {
+        File.WriteAllText(Path.Combine(directory,".delete"),"");
+        markedDirectories.Add(directory);
+    }
     public void Restart()
     {
+        if(!KeepMarkedDirectories)
+        {
+            foreach(var directory in markedDirectories)if(Directory.Exists(directory))Directory.Delete(directory,true);
+            markedDirectories.Clear();
+        }
         foreach (var item in pending)
         {
             if (item.Value == null) Installed.Remove(item.Key);
@@ -777,13 +815,13 @@ public class FakeFlow : DispatchProxy
                 }
                 if (Modified.Contains(old.ID) || Versions.Parse(plugin.Version)! <= Versions.Parse(old.Version)!) return Task.FromResult(false);
                 bool ok = Install(plugin,(string)args[2]!,true);
-                if (ok) Directory.Delete(old.PluginDirectory,true);
+                if (ok) MarkForRemoval(old.PluginDirectory);
                 return Task.FromResult(ok);
             case "UninstallPluginAsync":
                 var existing = (PluginMetadata)args[0]!;
                 if ((bool)args[1]!) throw new InvalidOperationException("Manager must not remove settings.");
                 if (FailUninstall || Modified.Contains(existing.ID)) return Task.FromResult(false);
-                Directory.Delete(existing.PluginDirectory,true);
+                MarkForRemoval(existing.PluginDirectory);
                 Modified.Add(existing.ID);
                 pending[existing.ID] = null;
                 return Task.FromResult(true);
