@@ -129,6 +129,8 @@ public sealed class StateStore
     private readonly string file;
     private State state;
     private long revision;
+    private long sourceRevision;
+    public long SourceRevision { get { lock (gate) return sourceRevision; } }
     public long Revision { get { lock (gate) return revision; } }
     public StateStore(string directory)
     {
@@ -222,6 +224,7 @@ public sealed class StateStore
                 stream.Flush(true);
             }
             File.Move(temp, file, true);
+            if (!state.Sources.SequenceEqual(next.Sources)) sourceRevision++;
             state = next;
             revision++;
         }

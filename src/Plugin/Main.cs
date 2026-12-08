@@ -5,7 +5,7 @@ using System.Windows.Controls;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
-public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
+public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisposable
 {
     private const string Icon = "Images/icon.png";
     private PluginInitContext context = null!;
@@ -13,11 +13,28 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     private string? startupError;
     private sealed record ReviewKey(string Keyword, string Command, Source? Source, long Credentials, long StateRevision);
     private int disposed;
+    public event ResultUpdatedEventHandler? ResultsUpdated;
+    private sealed record ReviewView(Query Query, CancellationToken Token, string Keyword, string Command);
+    private ReviewView? activeReview;
+    private static bool Aggregate(string command) => command == "updates" || command == "check" ||
+        command.StartsWith("forks",StringComparison.Ordinal) || command.StartsWith("import ",StringComparison.Ordinal);
     private ReviewKey ReviewIdentity(string keyword,string command,Source? source) =>
-        new(keyword,command,source,manager!.GitHub.CredentialGeneration,manager.Store.Revision);
+        new(keyword,command,source,manager!.GitHub.CredentialGeneration,
+            Aggregate(command) ? manager.Store.SourceRevision : 0);
     private bool IsCurrent(ReviewKey key) => manager != null &&
-        key.Credentials == manager.GitHub.CredentialGeneration && key.StateRevision == manager.Store.Revision &&
+        key.Credentials == manager.GitHub.CredentialGeneration &&
+        (!Aggregate(key.Command) || key.StateRevision == manager.Store.SourceRevision) &&
         (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
+    private void ObserveReview(Query query,CancellationToken token,string keyword,string command) =>
+        Volatile.Write(ref activeReview,new ReviewView(query,token,keyword,command.Trim()));
+    private void PublishReview(string keyword,string command,List<Result> results)
+    {
+        var view = Volatile.Read(ref activeReview);
+        if (Volatile.Read(ref disposed)!=0 || view == null || view.Token.IsCancellationRequested ||
+            view.Keyword != keyword || view.Command != command) return;
+        try { ResultsUpdated?.Invoke(this,new ResultUpdatedEventArgs { Query=view.Query,Token=view.Token,Results=results }); }
+        catch (Exception ex) { context.API.LogWarn(nameof(Main),"Could not publish review results: "+ex.GetType().Name); }
+    }
     private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
     public Main() { }
     internal Main(PluginInitContext ctx,Manager testManager)
@@ -44,6 +61,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     public void Dispose()
     {
         Interlocked.Exchange(ref disposed,1);
+        Volatile.Write(ref activeReview,null);
         reviews.Dispose();
         manager?.StopWatch();
     }
@@ -60,6 +78,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
+            Volatile.Write(ref activeReview,null);
             if (tail.Length > 0 && command is not ("list" or "installed" or "forks" or "untracked" or "asset" or "prerelease" or "version"))
                 return [Info("Unexpected arguments", "Type ghpm help to see the command syntax.")];
             if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui"))
@@ -82,14 +101,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                 case "untracked":
                     return await Task.Run(() => InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),token),token);
                 case "forks":
-                    return Review(keyword, "forks " + string.Join(" ",words.Skip(1)), null,
+                    return Review(query,token,keyword, "forks " + string.Join(" ",words.Skip(1)), null,
                         ct => InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),ct));
                 case "import":
                     if (arg.Equals("all",StringComparison.OrdinalIgnoreCase))
                         return [Run("Import all verified GitHub candidates", "Review sources and confirm. Checks package IDs without installing files.", manager.ImportAll)];
                     if (arg.Length == 0) return await Task.Run(() => InventoryResults(keyword,"untracked","",token),token);
                     var importRepo = Repositories.Parse(arg);
-                    return Review(keyword,"import " + importRepo,manager.Store.Find(importRepo),
+                    return Review(query,token,keyword,"import " + importRepo,manager.Store.Find(importRepo),
                         ct => ImportResults(keyword,importRepo,ct));
                 case "add":
                     if (arg.Length == 0) return [Info("Add a GitHub repository", "Type ghpm add owner/repo or a GitHub repository URL.")];
@@ -103,7 +122,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     return [Run("Check and update GitHub Plugin Manager", "Installed " + manager.CurrentVersion + " · official GitHub source", manager.UpdateSelf)];
                 case "updates":
                 case "check":
-                    return Review(keyword,command,null,ct => Updates(keyword,command == "check",ct));
+                    return Review(query,token,keyword,command,null,ct => Updates(keyword,command == "check",ct));
                 case "adopt":
                 case "bind":
                 case "source":
@@ -118,12 +137,15 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     if (source == null)
                     {
                         if (command is "install" or "update" or "source")
+                        {
+                            ObserveReview(query,token,keyword,command+" "+sourceRepo);
                             return [new Result { Title = "Track and check " + sourceRepo,
                                 SubTitle = "Add this GitHub source and look for a release ZIP. No plugin files will change until you choose a package.",
                                 IcoPath = Icon, Score = 200, Action = actionContext => { _ = TrackThenReview(keyword,sourceRepo,command); return false; } }];
+                        }
                         return [Navigate(keyword,"Track repository first",sourceRepo,"add " + sourceRepo,200)];
                     }
-                    return Review(keyword,command + " " + sourceRepo,source,
+                    return Review(query,token,keyword,command + " " + sourceRepo,source,
                         ct => SourceResults(keyword,sourceRepo,command,ct));
                 case "remove":
                 case "rollback":
@@ -418,9 +440,15 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         return results;
     }
 
-    private List<Result> Review(string keyword,string command,Source? source,Func<CancellationToken,Task<List<Result>>> work)
+    private List<Result> Review(Query query,CancellationToken token,string keyword,string command,Source? source,Func<CancellationToken,Task<List<Result>>> work)
     {
         command = command.Trim();
+        ObserveReview(query,token,keyword,command);
+        return ReviewResults(keyword,command,source,work);
+    }
+
+    private List<Result> ReviewResults(string keyword,string command,Source? source,Func<CancellationToken,Task<List<Result>>> work)
+    {
         var key = ReviewIdentity(keyword,command,source);
         var task = reviews.Find(key);
         if (task is { IsCompleted: false })
@@ -448,6 +476,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     {
         try
         {
+            PublishReview(keyword,command+" "+repo,[Info("Tracking GitHub source",repo)]);
             context.API.ShowMsg("Tracking GitHub source",repo + " · preparing release check.");
             await manager!.TrackForReview(repo);
             var source = manager.Require(repo);
@@ -457,6 +486,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         catch (Exception ex)
         {
             if (Volatile.Read(ref disposed) != 0) return;
+            PublishReview(keyword,command+" "+repo,[Info("GitHub source could not be tracked",ReviewError(ex)),
+                new Result { Title="Track and check again",IcoPath=Icon,Score=90,Action=actionContext=>{_ = TrackThenReview(keyword,repo,command);return false;} }]);
             context.API.ShowMsgWithButton("GitHub source could not be tracked","Review / retry",
                 () => context.API.ChangeQuery(keyword + " " + command + " " + repo,true),ReviewError(ex));
         }
@@ -492,12 +523,16 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             });
             task = started.Task;
             if (!started.Started) return;
+            PublishReview(keyword,key.Command,[Info("Checking GitHub…",key.Command)]);
             context.API.ShowMsg("Checking GitHub",key.Command + " · waiting for release information.");
             await task;
             if (Volatile.Read(ref disposed) != 0) return;
             if (IsCurrent(key) && ReferenceEquals(reviews.Find(key),task))
+            {
+                PublishReview(keyword,key.Command,ReviewResults(keyword,key.Command,key.Source,work));
                 context.API.ShowMsgWithButton("GitHub check complete","Review results",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);
+            }
             else NotifyInvalidated(keyword,key);
         }
         catch (Exception ex)
@@ -506,6 +541,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             if (task == null || IsCurrent(key) && ReferenceEquals(reviews.Find(key),task))
             {
                 string message = ReviewError(ex);
+                PublishReview(keyword,key.Command,[Info("GitHub check failed",message),
+                    new Result { Title="Check again",IcoPath=Icon,Score=90,Action=actionContext=>{_ = StartReview(keyword,key,work);return false;} }]);
                 context.API.LogWarn(nameof(Main),message);
                 context.API.ShowMsgWithButton("GitHub check failed","Review / retry",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),message);
@@ -514,10 +551,16 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         }
     }
 
-    private void NotifyInvalidated(string keyword,ReviewKey key) =>
+    private void NotifyInvalidated(string keyword,ReviewKey key)
+    {
+        var current = Volatile.Read(ref activeReview);
+        if(current != null && current.Keyword==keyword && current.Command==key.Command && !current.Token.IsCancellationRequested)
+            PublishReview(keyword,key.Command,[Info("GitHub check needs refresh","Plugin state or credentials changed."),
+                Navigate(keyword,"Review / retry",key.Command,key.Command,90)]);
         context.API.ShowMsgWithButton("GitHub check needs refresh","Review / retry",
             () => context.API.ChangeQuery(keyword + " " + key.Command,true),
             "Plugin state or credentials changed during the check. Run it again: " + key.Command);
+    }
 
     private static Result Info(string title, string subtitle) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 100, Action = _ => false };
@@ -529,9 +572,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             Action = actionContext => { _ = RunAndInvalidate(action); return true; } };
     private async Task RunAndInvalidate(Func<Task> action)
     {
-        reviews.Clear();
-        try { await manager!.Run(action); }
-        finally { reviews.Clear(); }
+        await manager!.Run(action);
     }
     private Result Open(string title, string subtitle, string url) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 10,

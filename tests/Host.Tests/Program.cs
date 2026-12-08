@@ -570,6 +570,11 @@ try
             return query;
         }
         var installQuery = LauncherQuery("install " + reviewRepo);
+        var liveResults = new TaskCompletionSource<ResultUpdatedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.ResultsUpdated += (_,args) =>
+        {
+            if(args.Results.Any(result=>result.Title.Contains("plugin.zip"))) liveResults.TrySetResult(args);
+        };
         var initial = await launcher.QueryAsync(installQuery,default);
         Check(initial.Single().Title.StartsWith("Track and check") && manager.Store.Find(reviewRepo) == null,
             "untracked install query immediately offers explicit tracking without modifying state");
@@ -577,6 +582,9 @@ try
         initial.Single().Action!(null!);
         Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10)) == "GitHub check complete",
             "explicit tracking and release lookup produce a completion notification");
+        var pushed = await liveResults.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(ReferenceEquals(pushed.Query,installQuery) && pushed.Results.Any(result=>result.Title.Contains("plugin.zip")),
+            "completed install review pushes actual results to the original launcher query without retyping");
         var reviewed = await launcher.QueryAsync(installQuery,default);
         Check(manager.Store.Find(reviewRepo) != null && reviewed.Any(result => result.Title.Contains("plugin.zip")) &&
             !flow.Installed.ContainsKey("9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918"),
@@ -594,6 +602,17 @@ try
         Check(updated.Any(result => result.Title.Contains("plugin.zip")) && updated.Any(result => result.Title == "Check again"),
             "update review has a package choice and explicit refresh action");
         flow.ReviewNotification = null;
+        var sourceQuery=LauncherQuery("source " + reviewRepo);
+        liveResults=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (await launcher.QueryAsync(sourceQuery,default)).Single().Action!(null!);
+        var sourcePush=await liveResults.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(ReferenceEquals(sourcePush.Query,sourceQuery)&&sourcePush.Results.Any(result=>result.Title.Contains("plugin.zip")),
+            "source command updates the open launcher through IResultUpdated");
+        await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await manager.Add("owner/unrelated-review-source");
+        Check((await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
+            "unrelated source mutation does not evict a repository review");
         var beforeRevision=manager.Store.Revision;
         await manager.Configure(reviewRepo,prerelease:true);
         Check(manager.Store.Revision>beforeRevision &&
