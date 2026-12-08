@@ -75,7 +75,7 @@ public sealed class GitHubClient : IDisposable
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(60) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.5.2");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.5.3");
     }
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)

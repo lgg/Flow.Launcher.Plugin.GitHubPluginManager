@@ -206,8 +206,9 @@
         },
         "target": {
           "type": "string",
-          "pattern": "\\.json$",
-          "maxLength": 512
+          "pattern": "\\.(?:[jJ][sS][oO][nN]|[pP][nN][gG]|[jJ][pP][eE]?[gG]|[gG][iI][fF]|[bB][mM][pP])$",
+          "maxLength": 512,
+          "description": "JSON settings, generated ManagerPreferences.json for the manager ID, or approved plugin-specific raster icon paths (validated by runtime)."
         },
         "sha256": {
           "type": "string",

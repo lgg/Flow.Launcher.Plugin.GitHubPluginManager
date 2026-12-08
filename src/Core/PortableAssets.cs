@@ -124,6 +124,40 @@ public static class PortableAssets
         RequireIcon(offset>=54+colors*4L&&offset+stride*Math.Abs(h)==b.Length);
     }
 
+    // Resolve only plugin-managed references, never read external absolute paths.
+    // Warnings remain advisory: the user may deliberately export a subset.
+    public static string[] MissingIconReferences(ProfilePlugin plugin,IReadOnlyDictionary<string,byte[]> files)
+    {
+        if(!string.Equals(plugin.Id,SettingsAdapters.Runner,StringComparison.OrdinalIgnoreCase)&&
+            !string.Equals(plugin.Id,SettingsAdapters.WebSearch,StringComparison.OrdinalIgnoreCase))return [];
+        var settings=plugin.Settings??[];
+        var config=settings.FirstOrDefault(x=>x.Target.Equals("Settings.json",StringComparison.OrdinalIgnoreCase));
+        if(config==null||!files.TryGetValue(config.Path,out var bytes))return [];
+        using var doc=Profiles.ParseSettingsJson(bytes);
+        var root=doc.RootElement;
+        if(root.ValueKind!=JsonValueKind.Object)return [];
+        bool web=string.Equals(plugin.Id,SettingsAdapters.WebSearch,StringComparison.OrdinalIgnoreCase);
+        if(!root.TryGetProperty(web?"SearchSources":"Commands",out var entries)||entries.ValueKind!=JsonValueKind.Array)return [];
+        var warnings=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var entry in entries.EnumerateArray())
+        {
+            if(entry.ValueKind!=JsonValueKind.Object)continue;
+            bool custom=web?entry.TryGetProperty("CustomIcon",out var flag)&&flag.ValueKind==JsonValueKind.True:
+                entry.TryGetProperty("IconMode",out var mode)&&(mode.ValueKind==JsonValueKind.Number&&mode.TryGetInt32(out int n)&&n==1||
+                    mode.ValueKind==JsonValueKind.String&&string.Equals(mode.GetString(),"Custom",StringComparison.OrdinalIgnoreCase));
+            if(!custom)continue;
+            if(!entry.TryGetProperty(web?"Icon":"CustomIconPath",out var value)||value.ValueKind!=JsonValueKind.String)
+            {warnings.Add("A custom icon has no valid file reference.");continue;}
+            string path=value.GetString()??"";
+            string target=web?"CustomIcons/"+path:path.Replace('\\','/');
+            if(!IsIcon(plugin.Id,target))
+            {warnings.Add("A custom icon points outside the approved icon directory or uses an unsupported format. Re-select it on the destination if needed.");continue;}
+            if(!settings.Any(s=>s.Target.Equals(target,StringComparison.OrdinalIgnoreCase)&&files.ContainsKey(s.Path)))
+                warnings.Add("Custom icon not included: "+target);
+        }
+        return warnings.OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     // The exported formats use original raster bytes, preserving names and references.
     // Validate chunk bounds, CRCs, dimensions and a bounded decompressed scanline stream.
     public static void ValidatePng(byte[] bytes)
@@ -131,6 +165,7 @@ public static class PortableAssets
         void Require(bool ok){if(!ok)throw new InvalidDataException("Invalid or unsupported portable PNG icon.");}
         Require(bytes.Length>=45&&bytes.Length<=Profiles.MaxFile&&bytes.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}));
         int pos=8,width=0,height=0,depth=0,channels=0,interlace=0,color=0;bool header=false,end=false,dataSeen=false,palette=false,dataClosed=false;
+        long metadataBytes=0;
         using var compressed=new MemoryStream();
         while(pos<=bytes.Length-12)
         {
@@ -164,7 +199,30 @@ public static class PortableAssets
                 case "IDAT":Require(!dataClosed&&(color!=3||palette));compressed.Write(data);dataSeen=true;break;
                 case "IEND":Require(n==0&&dataSeen&&pos+12==bytes.Length);end=true;break;
                 case "acTL":case "fcTL":case "fdAT":throw new InvalidDataException("Animated PNG icons are not portable.");
-                case "iCCP":case "zTXt":case "iTXt":throw new InvalidDataException("PNG compressed metadata is not portable; use a plain raster icon.");
+                case "iCCP":case "zTXt":case "iTXt":
+                    int separator=data.IndexOf((byte)0);
+                    Require(separator is >=1 and <=79&&separator+2<n);
+                    int start=separator+2;bool compressedMetadata=true;
+                    if(kind=="iTXt")
+                    {
+                        Require(separator+3<n&&data[separator+1]<=1&&data[separator+2]==0);
+                        compressedMetadata=data[separator+1]==1;start=separator+3;
+                        for(int i=0;i<2;i++)
+                        {
+                            int terminator=data[start..].IndexOf((byte)0);Require(terminator>=0);
+                            start+=terminator+1;
+                        }
+                    }
+                    else Require(data[separator+1]==0);
+                    if(compressedMetadata)
+                    {
+                        using var member=new MemoryStream(data[start..].ToArray());
+                        using var metadata=new ZLibStream(member,CompressionMode.Decompress);
+                        byte[] buffer=new byte[8192];int count;
+                        while((count=metadata.Read(buffer))>0){metadataBytes+=count;Require(metadataBytes<=2L*1024*1024);}
+                    }
+                    else {metadataBytes+=n-start;Require(metadataBytes<=2L*1024*1024);}
+                    break;
                 default:Require((type[0]&32)!=0);break; // unknown critical chunk is not safe
             }
             pos+=n+12;if(end)break;

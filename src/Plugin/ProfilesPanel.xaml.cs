@@ -131,6 +131,8 @@ public partial class ProfilesPanel : UserControl
             throw new InvalidOperationException("Select a profile row with settings files.");
         var root=manager.ProfileSettingsDirectory(row.Step.Plugin.Id??"");
         var document=new System.Text.StringBuilder();
+        foreach(var warning in PortableAssets.MissingIconReferences(row.Step.Plugin,loaded.Files))
+            document.AppendLine("WARNING: "+warning);
         foreach(var setting in settings)
         {
             document.AppendLine(setting.Target).AppendLine("PROFILE:");
@@ -345,7 +347,7 @@ public partial class ProfilesPanel : UserControl
         var bundle=new LoadedProfile(new PortableProfile(1,ExportName.Text.Trim(),selected.ToArray()),contents,"local export");
         // Review the actual revalidated snapshot, including every skipped discovery entry.
         Profiles.Validate(bundle.Profile);
-        if(!ShowExportReview(export,contents.Count))return;
+        if(!ShowExportReview(export,bundle))return;
         token.ThrowIfCancellationRequested();
         var dialog=new SaveFileDialog { Filter=contents.Count==0?"Profile JSON (*.json)|*.json|Profile ZIP (*.zip)|*.zip":"Portable ZIP (*.zip)|*.zip",
             FileName="flow-profile",DefaultExt=contents.Count==0?".json":".zip",AddExtension=true };
@@ -354,8 +356,9 @@ public partial class ProfilesPanel : UserControl
         await Task.Run(()=>Profiles.Export(dialog.FileName,bundle),token);
         Status.Text=$"Exported {selected.Count} entries and {contents.Count} settings files to {dialog.FileName}";
     });
-    private bool ShowExportReview(IEnumerable<ExportRow> all,int fileCount)
+    private bool ShowExportReview(IEnumerable<ExportRow> all,LoadedProfile bundle)
     {
+        int fileCount=bundle.Files.Count;
         var rows=all.ToArray();
         var document=new System.Text.StringBuilder();
         document.AppendLine($"Export format: {(fileCount==0?"JSON (or ZIP without settings)":"ZIP")}").AppendLine(
@@ -370,6 +373,9 @@ public partial class ProfilesPanel : UserControl
             if(row.Scan?.Files.Length is not >0)document.AppendLine("  No discovered settings entries.");
             foreach(var file in row.FileDetails)
                 document.AppendLine($"  {file.Status}: {file.Target} [{file.Size}] — {file.Reason}");
+            var entry=bundle.Profile.Plugins.Single(p=>p.Key==row.Plugin.Key);
+            foreach(var warning in PortableAssets.MissingIconReferences(entry,bundle.Files))
+                document.AppendLine("  WARNING: "+warning);
             document.AppendLine();
         }
         var viewer=new Window{Title="Review portable profile export",Width=850,Height=640,MinWidth=480,MinHeight=300,

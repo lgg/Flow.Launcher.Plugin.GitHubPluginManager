@@ -217,6 +217,50 @@ try
     Check(new SettingsScan(null,[],"Not installed").Summary(0)=="Unavailable"&&
         new SettingsScan(null,[],"Excluded",true).Summary(0)=="Restricted","availability status distinguishes inaccessible and excluded paths");
     var settingsBundle=new LoadedProfile(settingsProfile,new Dictionary<string,byte[]>{{settingRef.Path,settingData}},"fixture");
+    var png=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGM0SpnGwMDAxMDAwMDAAAAN1gEwpPE8dQAAAABJRU5ErkJggg==");
+    var jpeg=Convert.FromBase64String("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDmqKKK908U/9k=");
+    var gif=Convert.FromBase64String("R0lGODdhAgACAIEAADJklgAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7");
+    var bmp=Convert.FromBase64String("Qk1GAAAAAAAAADYAAAAoAAAAAgAAAAIAAAABABgAAAAAABAAAADEDgAAxA4AAAAAAAAAAAAAlmQylmQyAACWZDKWZDIAAA==");
+    var iconFixtures=new Dictionary<string,byte[]>{{"test.png",png},{"test.jpg",jpeg},{"test.gif",gif},{"test.bmp",bmp}};
+    string webRoot=PathFor("Flow.Launcher.Plugin.WebSearch");
+    Directory.CreateDirectory(Path.Combine(webRoot,"CustomIcons"));
+    var webJson=Encoding.UTF8.GetBytes("{\"SearchSources\":[{\"Title\":\"Test\",\"Url\":\"https://example.com/?q={q}\",\"CustomIcon\":true,\"Icon\":\"test.png\"}]}");
+    File.WriteAllBytes(Path.Combine(webRoot,"Settings.json"),webJson);
+    File.WriteAllBytes(Path.Combine(webRoot,"Settings.json.bak"),webJson);
+    foreach(var item in iconFixtures)File.WriteAllBytes(Path.Combine(webRoot,"CustomIcons",item.Key),item.Value);
+    File.WriteAllText(Path.Combine(webRoot,"CustomIcons","invalid.png"),"not an image");
+    var webEntry=new ProfilePlugin("web","Web Searches","builtin",SettingsAdapters.WebSearch);
+    var webScan=await SettingsDiscovery.ScanAsync(webRoot,webEntry,default);
+    Check(webScan.Available==5&&webScan.Blocked==2&&webScan.Files.Count(f=>f.Allowed&&f.IsIcon)==4,
+        "Web Search discovers all four supported raster formats and rejects disguised files");
+    Check(webScan.Files.Single(f=>f.Target=="Settings.json.bak").Detail.Contains("Backup copy"),"backup classified separately");
+    var webFiles=new Dictionary<string,byte[]>();
+    var webRefs=webScan.Files.Where(x=>x.Allowed).Select(x=>
+    {
+        var path="settings/web/"+x.Target;webFiles[path]=File.ReadAllBytes(Path.Combine(webRoot,x.Target));
+        return new ProfileSettings(path,x.Target,x.Sha256!);
+    }).ToArray();
+    webEntry=webEntry with{Settings=webRefs,SettingsMode="custom"};
+    var webBundle=new LoadedProfile(new PortableProfile(1,"Web icons",[webEntry]),webFiles,"fixture");
+    Profiles.Export(PathFor("icons.zip"),webBundle);
+    var webImported=await Profiles.LoadLocalAsync(PathFor("icons.zip"),default);
+    Check(webImported.Files["settings/web/CustomIcons/test.png"].SequenceEqual(png)&&webImported.Files.Count==5,"raster files round-trip in profile ZIP");
+    Check(PortableAssets.MissingIconReferences(webEntry,webFiles).Length==0&&
+        PortableAssets.MissingIconReferences(webEntry with{Settings=webRefs.Where(x=>!x.Target.EndsWith("test.png")).ToArray()},webFiles).Length==1,
+        "missing custom icon references produce explicit warning");
+    var runnerRoot=PathFor("Flow.Launcher.Plugin.Runner.Reborn");
+    Directory.CreateDirectory(Path.Combine(runnerRoot,"Icons"));
+    File.WriteAllBytes(Path.Combine(runnerRoot,"Icons","command.png"),png);
+    File.WriteAllBytes(Path.Combine(runnerRoot,"Icons","command.jpg"),jpeg);
+    var runnerEntry=new ProfilePlugin("runner","Runner","manual",SettingsAdapters.Runner);
+    var runnerScan=await SettingsDiscovery.ScanAsync(runnerRoot,runnerEntry,default);
+    Check(runnerScan.Available==1&&runnerScan.Blocked==1&&runnerScan.Files.Single(f=>f.Allowed).IsIcon,"Runner only exports managed PNG icon files");
+    Reject(()=>Profiles.ValidateSettingsTarget("CustomIcons/test.png",valid.ID),"unrelated plugin cannot export image assets");
+    Reject(()=>Profiles.ValidateSettingsTarget("Icons/test.exe",SettingsAdapters.Runner),"executable cannot be portable icon");
+    Reject(()=>Profiles.ValidateSettingsTarget("sources.json",PortableAssets.ManagerId),"manager source state cannot be exported");
+    Reject(()=>PortableAssets.ParsePreferences(Encoding.UTF8.GetBytes("{\"Watch\":true,\"ShowLabels\":false,\"Token\":\"secret\"}")),"manager preferences reject unknown or sensitive fields");
+    var prefs=new PortableAssets.ManagerPreferences(true,false);
+    Check(PortableAssets.ParsePreferences(PortableAssets.SerializePreferences(prefs))==prefs,"manager preferences round trip");
     Profiles.Export(PathFor("settings-profile.zip"),settingsBundle);
     var restoredBundle=await Profiles.LoadLocalAsync(PathFor("settings-profile.zip"),default);
     Check(restoredBundle.Files[settingRef.Path].SequenceEqual(settingData),"settings bytes round trip");
@@ -250,6 +294,17 @@ try
     Check(OfflineSettings.Apply(requestPath,()=>{}).Status=="Complete","offline restore idempotent");
     Check(OfflineSettings.Rollback(requestPath,()=>{}).Status=="Rolled back","offline rollback");
     Check(File.ReadAllBytes(targetFile).SequenceEqual(original)&&File.ReadAllBytes(hostSettings).SequenceEqual(hostJson),"rollback preserves original bytes");
+    string iconStage=Path.Combine(flowRoot,"Settings","Plugins","GitHubPluginManager","portable-profiles","offline",Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(iconStage,"payload"));
+    File.WriteAllBytes(Path.Combine(iconStage,"payload","0.json"),png);
+    string iconRequest=Path.Combine(iconStage,"request.json");
+    var iconOffline=new OfflineRequest(1,flowRoot,123,1,[new("Flow.Launcher.Plugin.WebSearch","CustomIcons/test.png","payload/0.json",Profiles.Hash(png),null,SettingsAdapters.WebSearch)],[]);
+    OfflineSettings.WriteJson(iconRequest,iconOffline with{Files=[iconOffline.Files[0] with{Directory="OtherPlugin"}]});
+    Reject(()=>OfflineSettings.ReadRequest(iconRequest),"offline icons restricted to known plugin destination");
+    OfflineSettings.WriteJson(iconRequest,iconOffline);
+    string iconTarget=Path.Combine(flowRoot,"Settings","Plugins","Flow.Launcher.Plugin.WebSearch","CustomIcons","test.png");
+    Check(OfflineSettings.Apply(iconRequest,()=>{}).Status=="Complete"&&File.ReadAllBytes(iconTarget).SequenceEqual(png),"offline icon restoration");
+    Check(OfflineSettings.Rollback(iconRequest,()=>{}).Status=="Rolled back"&&!File.Exists(iconTarget),"offline icon rollback removes newly created icon");
     var remoteData=Profiles.Serialize(portable);
     var remoteSha=Convert.ToHexString(SHA1.HashData(Encoding.ASCII.GetBytes("blob "+remoteData.Length+"\0").Concat(remoteData).ToArray())).ToLowerInvariant();
     string commitSha=new string('a',40), treeSha=new string('b',40);

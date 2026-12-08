@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.3
+
+- Migrate Web Searches custom raster icons and Runner Reborn managed PNG icons with exact plugin identity, path and format validation.
+- Warn about referenced icons missing from a portable bundle.
+- Export and apply only the manager's safe notification and native-label preferences, without copying credentials or internal state.
+- Classify backup copies explicitly, preserve detailed exclusion reasons and verify icon ZIP/offline restore and rollback.
+
 ## 1.5.2
 
 - Use self-contained text-based profile tab templates instead of inherited host icon glyphs.

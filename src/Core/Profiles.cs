@@ -186,6 +186,9 @@ public static class Profiles
             s.Equals("logs.json",StringComparison.OrdinalIgnoreCase)||s.Equals("log.json",StringComparison.OrdinalIgnoreCase)||
             s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Log data is not portable.");
+        if(parts.Length==2&&PortableAssets.IsIconDirectory(pluginId,parts[0])&&
+            !parts[1].Equals("Settings.json",StringComparison.OrdinalIgnoreCase)&&!PortableAssets.IsIcon(pluginId,target))
+            throw new InvalidDataException("Unsupported icon format for this plugin.");
         if(!target.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!PortableAssets.IsIcon(pluginId,target))
             throw new InvalidDataException("Unsupported file format; only JSON settings and approved raster icon paths are portable.");
     }

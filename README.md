@@ -103,7 +103,7 @@ Move your plugin setup to another device, or keep a reusable configuration profi
 | Restricted / Source excluded | Files or the plugin source are excluded from migration. |
 | Unavailable | The plugin or settings directory is unavailable. |
 
-The export table shows selected files out of the eligible total and a separate excluded-entry count. An excluded folder counts as one entry; its contents are not scanned. Known adapters for Runner Reborn, Window Manager and Web Search are recognized automatically when the selected files match their supported formats. Other eligible files use generic JSON migration. Settings remain opt-in; restricted files are not included.
+The export table shows selected files out of the eligible total and a separate excluded-entry count. An excluded folder counts as one entry; its contents are not scanned. Known adapters for Runner Reborn, Window Manager and Web Search are recognized automatically when the selected files match their supported formats. Other eligible files use generic JSON migration. Web Searches custom icons (PNG, JPEG, GIF, BMP) and Runner Reborn managed PNG icons can be included alongside settings. The manager exports its own notification and label preferences as a generated, strictly allowlisted configuration. Settings remain opt-in; restricted files are not included.
 
 ### Restore and compare
 
@@ -147,7 +147,7 @@ For all commands, options and recovery steps, see the [usage guide](docs/usage.m
 - Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. These checks do not prove that plugin code is trustworthy.
 - The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
 - GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
-- Only eligible JSON settings are portable. Credentials, history, caches, binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.
+- Only eligible JSON settings and approved raster icons are portable. Credentials, history, caches, other binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.
 - Some operations require a restart. Equal/older fork replacement and rollback require two restarts; offline settings restore requires Flow Launcher to be closed.
 
 ## Documentation
