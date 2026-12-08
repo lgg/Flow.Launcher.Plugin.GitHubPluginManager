@@ -112,6 +112,7 @@ internal sealed partial class Manager
     {
         if (Modified(ownId)) throw new InvalidOperationException("Restart Flow Launcher to finish the pending self-update.");
         var source = Require(SelfRepo);
+        api.ShowMsg("Checking GitHub Plugin Manager","Looking for a newer manager release.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var selected = await Latest(source, true, timeout.Token);
         if (selected == null || selected.Assets.Count != 1)
@@ -194,8 +195,14 @@ internal sealed partial class Manager
         return matches.SingleOrDefault();
     }
     internal bool Modified(string? id) => id != null && api.PluginModified(id);
-    internal Task<Selection?> Latest(Source source, bool refresh, CancellationToken token) =>
-        GitHub.LatestAsync(source, architecture, refresh, token);
+    internal async Task<Selection?> Latest(Source source, bool refresh, CancellationToken token)
+    {
+        try { return await GitHub.LatestAsync(source, architecture, refresh, token); }
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException("GitHub release check timed out (45 seconds). Check your connection, proxy or VPN and retry.",ex);
+        }
+    }
     internal Source Require(string repo) => Store.Find(repo) ?? throw new InvalidOperationException("Track this repository first with ghpm add.");
 
     internal async Task Run(Func<Task> action)
@@ -204,7 +211,8 @@ internal sealed partial class Manager
         catch (Exception ex)
         {
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);
-            api.ShowMsgError("GitHub Plugin Manager", ex.Message);
+            api.ShowMsgError("GitHub Plugin Manager", ex is OperationCanceledException
+                ? "The operation timed out or was cancelled. Check your connection and try again." : ex.Message);
         }
     }
 
@@ -381,6 +389,7 @@ internal sealed partial class Manager
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            if (notify) api.ShowMsg("Downloading plugin package",asset.Name + " · " + repo + " · validating before installation.");
             await GitHub.DownloadAsync(repo, asset, raw, timeout.Token);
             var manifest = await Task.Run(() => Packages.Normalize(raw, normalized));
             timeout.Token.ThrowIfCancellationRequested();

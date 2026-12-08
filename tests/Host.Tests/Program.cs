@@ -86,6 +86,36 @@ async Task Reject(Func<Task> work, string message)
 try
 {
     Check(manager.Require(Manager.SelfRepo).PluginId == Manager.SelfId,"self source registered without manual add");
+    using (var queue = new ReviewQueue<string,int>())
+    {
+        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = queue.Start("install owner/repo",_ => gate.Task);
+        Check(started.Started && !started.Task.IsCompleted && ReferenceEquals(queue.Find("install owner/repo"),started.Task),
+            "explicit release review returns immediately while network is pending");
+        var repeated = queue.Start("install owner/repo",_ => Task.FromResult(99));
+        Check(!repeated.Started && ReferenceEquals(repeated.Task,started.Task),"duplicate pending checks are coalesced");
+        queue.Clear();
+        Check(ReferenceEquals(queue.Find("install owner/repo"),started.Task),"pending checks survive cache invalidation for deduplication");
+        gate.SetResult(42);
+        Check(await started.Task == 42 && queue.Find("install owner/repo") == null,"invalidated pending work does not publish stale results");
+        var fresh = queue.Start("install owner/repo",_ => Task.FromResult(44));
+        Check(await fresh.Task == 44 && queue.Find("install owner/repo") is { IsCompletedSuccessfully: true },"completed check is available for review");
+        queue.Clear();
+        Check(queue.Find("install owner/repo") == null,"completed review invalidates after an action");
+        var failed = queue.Start("update owner/repo",_ => Task.FromException<int>(new TimeoutException("GitHub timeout")));
+        try { await failed.Task; } catch (TimeoutException) { }
+        Check(queue.Find("update owner/repo")!.IsFaulted,"failed check remains visible for retry");
+        var retry = queue.Start("update owner/repo",_ => Task.FromResult(43));
+        Check(retry.Started && await retry.Task == 43,"failed checks can be retried");
+    }
+    using (var timedOutClient = new GitHubClient(new FakeHttp(_ => throw new TaskCanceledException())))
+    {
+        var timedOutManager = new Manager(context,timedOutClient);
+        bool clearTimeout = false;
+        try { await timedOutManager.Latest(new Source("owner/repo"),true,default); }
+        catch (TimeoutException ex) { clearTimeout = ex.Message.Contains("45 seconds"); }
+        Check(clearTimeout,"release deadline is reported as an actionable timeout, not an unexplained cancellation");
+    }
     PluginMetadata FixtureMetadata(string fixtureId,string name,string path)
     {
         var metadata = new PluginMetadata { ID = fixtureId, Name = name, Version = "1.0.0", ExecuteFileName = "Fixture.dll", IcoPath = "icon.png" };
@@ -491,6 +521,43 @@ try
     Check(offlineDescription.SequenceEqual(new[]{"Fixture — Settings.json","Fixture — enabled state"}),"offline review describes selected settings and enabled state");
     manager.SaveProfileReference("Fixture","owner/profiles");
     Check(manager.SavedProfiles().Single(x=>x.Name=="Fixture").Location=="owner/profiles","saved profile persists");
+    // Exercise actual launcher queries and result actions against the fake host, not only the review queue.
+    using (var launcher = new Main(context,manager))
+    {
+        const string reviewRepo = "owner/launcher-review-fixture";
+        Publish(reviewRepo,"1.0.0","9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918");
+        Query LauncherQuery(string search)
+        {
+            var query = new Query { ActionKeyword = "ghpm" };
+            typeof(Query).GetProperty(nameof(Query.Search))!.SetValue(query,search);
+            return query;
+        }
+        var installQuery = LauncherQuery("install " + reviewRepo);
+        var initial = await launcher.QueryAsync(installQuery,default);
+        Check(initial.Single().Title.StartsWith("Track and check") && manager.Store.Find(reviewRepo) == null,
+            "untracked install query immediately offers explicit tracking without modifying state");
+        flow.ReviewNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        initial.Single().Action!(null!);
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10)) == "GitHub check complete",
+            "explicit tracking and release lookup produce a completion notification");
+        var reviewed = await launcher.QueryAsync(installQuery,default);
+        Check(manager.Store.Find(reviewRepo) != null && reviewed.Any(result => result.Title.Contains("plugin.zip")) &&
+            !flow.Installed.ContainsKey("9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918"),
+            "review shows the ZIP without installing anything");
+        var updateQuery = LauncherQuery("update " + reviewRepo);
+        using var typing = new CancellationTokenSource();
+        var update = await launcher.QueryAsync(updateQuery,typing.Token);
+        Check(update.Single().Title == "Check GitHub releases","tracked update returns a check action immediately");
+        flow.ReviewNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        update.Single().Action!(null!);
+        typing.Cancel();
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10)) == "GitHub check complete",
+            "cancelling a launcher query does not cancel an explicitly started review");
+        var updated = await launcher.QueryAsync(updateQuery,default);
+        Check(updated.Any(result => result.Title.Contains("plugin.zip")) && updated.Any(result => result.Title == "Check again"),
+            "update review has a package choice and explicit refresh action");
+        flow.ReviewNotification = null;
+    }
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
 }
 finally { Directory.Delete(profile,true); }
@@ -501,6 +568,7 @@ public class FakeFlow : DispatchProxy
     public string Profile = "";
     public bool Consent = true;
     public bool FailUninstall;
+    public TaskCompletionSource<string>? ReviewNotification;
     public List<UserPlugin> Catalog { get; } = [];
     public Dictionary<string,byte[]> StoreDownloads {get;}=new(StringComparer.Ordinal);
     public List<PluginMetadata> AdditionalLoaded { get; } = [];
@@ -556,9 +624,12 @@ public class FakeFlow : DispatchProxy
                 Modified.Add(existing.ID);
                 pending[existing.ID] = null;
                 return Task.FromResult(true);
+            case "ShowMsgWithButton":
+                if (args[0] is string title && (title is "GitHub check complete" or "GitHub check failed"))
+                    ReviewNotification?.TrySetResult(title);
+                return null;
             case "ShowMsg":
             case "ShowMsgError":
-            case "ShowMsgWithButton":
             case "LogInfo":
             case "LogWarn":
             case "LogError":

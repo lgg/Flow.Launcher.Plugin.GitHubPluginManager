@@ -35,3 +35,10 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - Verify All shows independent Built-in, External, Duplicate ID (only when distinct loaded records share one ID), Unavailable and Linked directory states. Check details explain the restriction; repeated references to the same metadata must not be flagged duplicate. Confirm blocked plugins cannot be updated or replaced. Force an operation failure and verify the footer reports it rather than Ready.
 
 - Export a mixed setup, include an explicitly selected settings file, import from local ZIP and a private GitHub profile, confirm native and GitHub source identity, repeat apply after restart, and inspect saved revisions. Test offline restore, resume, rollback, conflict handling and device-specific overrides. Confirm token/archives/history are not exported. See docs/profiles.md.
+
+## Nonblocking launcher release review
+
+- Type `ghpm install owner/repo` for an untracked public source. Expect an immediate Track and check action, not an empty or indefinitely loading result. Select it and verify tracking without installation.
+- While GitHub is slow, enter another launcher query; the check continues independently. Repeat the command to see checking status. Select Review results from the completion notification, or repeat the command, and verify the release ZIP and version.
+- Select a package and verify the download/validation notification, confirmation where required, and restart prompt after a successful install or update.
+- Repeat for an existing tracked source and `ghpm update`. Disconnect GitHub or simulate a timeout: an actionable failure and retry action must appear; reconnect and retry. Multiple selections of an in-flight check must not start duplicate requests.

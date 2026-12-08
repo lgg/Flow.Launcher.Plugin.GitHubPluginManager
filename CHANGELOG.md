@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.4
+
+- Offer explicit source tracking and release review directly from install/update commands for untracked repositories.
+- Move remote launcher checks behind explicit actions, show progress and review/retry notifications, coalesce duplicate requests and retain results briefly without tying them to search cancellation.
+- Report GitHub release timeouts clearly and notify when package download/validation begins.
+- Cover nonblocking review, request deduplication, cached outcomes, retries and actionable timeout diagnostics in host-contract tests.
+
 ## 1.5.3
 
 - Migrate Web Searches custom raster icons and Runner Reborn managed PNG icons with exact plugin identity, path and format validation.

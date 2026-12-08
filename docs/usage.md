@@ -24,9 +24,9 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 | ghpm add owner/repo | Track a repository, without installing code |
 | ghpm list [search] | List sources and installed versions |
 | ghpm source owner/repo | Inspect latest matching release, choose ZIP, manage source |
-| ghpm install owner/repo | Install, update or bind a source |
-| ghpm update owner/repo | Choose a release ZIP |
-| ghpm updates | Check all sources (five-minute release cache) |
+| ghpm install owner/repo | Track if needed, check releases, then review and choose a package |
+| ghpm update owner/repo | Track if needed, check releases, then choose a release ZIP |
+| ghpm updates | Select to check all sources (five-minute release cache) |
 | ghpm check | Refresh release checks without the cache |
 | ghpm update all | Update tracked, bound, installed plugins with one unambiguous newer ZIP |
 | ghpm prerelease owner/repo on/off | Opt in/out of beta and prerelease tags per source |
@@ -114,3 +114,7 @@ Built-in means a known Flow Launcher built-in ID. External means the loaded dire
 ## Portable profiles
 
 See [the profile guide](profiles.md) for JSON/ZIP export, private GitHub inputs, native Store installation, inheritance, explicit sync, settings adapters, offline restore and rollback. `ghpm import` continues to mean import of local GitHub source candidates; use `ghpm profile import` for a configuration file. `ghpm version owner/repo TAG` pins a release tag; `latest` clears it. The standalone Profiles tab exposes all reviewed operations.
+
+### Launcher release checks
+
+`ghpm install owner/repo` and `ghpm update owner/repo` immediately offer a check action; for an untracked repository they offer **Track and check**. Select the result to start the request. The launcher shows a notification while checking, followed by **Review results** (or **Review / retry** if the request fails). You can also enter the same command again to see the in-flight status or completed results. Checks are not cancelled by typing a new query; duplicate checks are coalesced, and completed results are kept for five minutes. Choose **Check again** to refresh. `ghpm source`, `ghpm updates`, `ghpm check`, `ghpm forks` and single-candidate `ghpm import` use the same explicit review flow. Installing or updating always requires choosing a release package; tracking/checking alone does not install code. The package download and validation stage also displays a notification.
