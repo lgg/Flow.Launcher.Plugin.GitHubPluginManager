@@ -22,6 +22,8 @@ var flow = (FakeFlow)(object)api;
 flow.Profile = profile;
 var downloads = new Dictionary<string, byte[]>();
 var releases = new Dictionary<string, Release>();
+ManualResetEventSlim? reviewGate = null;
+TaskCompletionSource<bool>? reviewEntered = null;
 using var github = new GitHubClient(new FakeHttp(request =>
 {
     string url = request.RequestUri!.AbsoluteUri;
@@ -33,6 +35,11 @@ using var github = new GitHubClient(new FakeHttp(request =>
         if (request.RequestUri.AbsolutePath == "/user")
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"login\":\"fixture-user\"}") };
         string source = segments[2] + "/" + segments[3];
+        if (source == "owner/launcher-review-fixture" && reviewGate != null)
+        {
+            reviewEntered?.TrySetResult(true);
+            if (!reviewGate.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release GitHub response.");
+        }
         return new HttpResponseMessage(HttpStatusCode.OK)
         { Content = new StringContent(JsonSerializer.Serialize(new[]{releases[source]})) };
     }
@@ -107,6 +114,17 @@ try
         Check(queue.Find("update owner/repo")!.IsFaulted,"failed check remains visible for retry");
         var retry = queue.Start("update owner/repo",_ => Task.FromResult(43));
         Check(retry.Started && await retry.Task == 43,"failed checks can be retried");
+    }
+    var clock = new ManualReviewClock();
+    using (var queue = new ReviewQueue<string,int>(clock))
+    {
+        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started=queue.Start("long",_=>gate.Task);
+        clock.Advance(TimeSpan.FromMinutes(6));
+        gate.SetResult(1);
+        Check(await started.Task==1 && queue.Find("long")!=null,"long running check retains result from completion rather than start");
+        clock.Advance(TimeSpan.FromMinutes(6));
+        Check(queue.Find("long")==null,"completed results expire");
     }
     using (var timedOutClient = new GitHubClient(new FakeHttp(_ => throw new TaskCanceledException())))
     {
@@ -578,6 +596,34 @@ try
         Check(manager.Store.Revision>beforeRevision &&
             (await launcher.QueryAsync(updateQuery,default)).Single().Title=="Check GitHub releases",
             "source mutation invalidates completed launcher results even outside launcher actions");
+        using (reviewGate = new ManualResetEventSlim())
+        {
+            reviewEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            flow.ReviewNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var checking = await launcher.QueryAsync(updateQuery,default);
+            checking.Single().Action!(null!);
+            await reviewEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try { await manager.Configure(reviewRepo,prerelease:false); }
+            finally { reviewGate.Set(); }
+            Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check needs refresh",
+                "invalidated running check reports completion with retry rather than silence");
+        }
+        reviewGate=null;
+        reviewEntered=null;
+        flow.ReviewNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        updated.First(result=>result.Title.Contains("plugin.zip")).Action!(null!);
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check needs refresh" &&
+            !flow.Installed.ContainsKey("9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918"),
+            "already displayed stale result cannot install an outdated selection");
+        flow.ReviewNotification=null;
+        var labelSemaphore=(SemaphoreSlim)typeof(Manager).GetField("labelGate",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(manager)!;
+        await labelSemaphore.WaitAsync();
+        try
+        {
+            await manager.TrackForReview("owner/independent-tracking").WaitAsync(TimeSpan.FromSeconds(3));
+            Check(manager.Store.Find("owner/independent-tracking")!=null,"tracking new repository does not wait for label verification");
+        }
+        finally { labelSemaphore.Release(); }
     }
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
 }
@@ -654,7 +700,7 @@ public class FakeFlow : DispatchProxy
                 pending[existing.ID] = null;
                 return Task.FromResult(true);
             case "ShowMsgWithButton":
-                if (args[0] is string title && (title is "GitHub check complete" or "GitHub check failed"))
+                if (args[0] is string title && (title is "GitHub check complete" or "GitHub check failed" or "GitHub check needs refresh" or "GitHub source could not be tracked"))
                     ReviewNotification?.TrySetResult(title);
                 return null;
             case "ShowMsg":
@@ -685,4 +731,11 @@ sealed class FakeHttp(Func<HttpRequestMessage,HttpResponseMessage> respond) : Ht
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken) =>
         Task.FromResult(respond(request));
+}
+
+sealed class ManualReviewClock : TimeProvider
+{
+    private long ticks = DateTimeOffset.UtcNow.UtcTicks;
+    public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref ticks),TimeSpan.Zero);
+    internal void Advance(TimeSpan by) => Interlocked.Add(ref ticks,by.Ticks);
 }

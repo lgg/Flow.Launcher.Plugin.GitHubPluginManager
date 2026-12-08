@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.5
+
+- Verify installed package directory contents, excluding only bounded UTF-8 diagnostic logs from release verification; compare backup contents exactly.
+- Stage forward-update recovery before calling the host, restore the original binding on proven clean rejection, and preserve both packages and recovery state on partial failure.
+- Invalidate launcher reviews on state/credential changes, notify explicitly when a refresh is needed, reject stale actions and keep completed results for five minutes from completion.
+- Track new sources independently of installed-package label verification; separate adoption policy from notification preferences.
+- Decode bounded portable raster icons using StbImageSharp in addition to structural validation.
+- Reserve Flow's per-user startup mutex during offline settings apply/rollback, retaining process checks and recovery journals.
+- Add regression coverage for clean and partial host failures, unexpected files, invalidated review results, decode failure and startup reservation.
+
 ## 1.5.4
 
 - Offer explicit source tracking and release review directly from install/update commands for untracked repositories.

@@ -229,6 +229,8 @@ try
     int scan=Enumerable.Range(0,brokenJpeg.Length-1).First(i=>brokenJpeg[i]==0xff&&brokenJpeg[i+1]==0xda);
     brokenJpeg[scan+1]=0xdb;
     Reject(()=>PortableAssets.ValidateIcon("bad.jpg",brokenJpeg),"reject JPEG without decodable scan");
+    byte[] undecodableJpeg=[0xff,0xd8,0xff,0xc0,0,11,8,0,1,0,1,1,1,0x11,0,0xff,0xda,0,8,1,1,0,0,63,0,0x7f,0xff,0xd9];
+    Reject(()=>PortableAssets.ValidateIcon("bad.jpg",undecodableJpeg),"structurally plausible JPEG without coding tables fails actual decoder");
     string webRoot=PathFor("Flow.Launcher.Plugin.WebSearch");
     Directory.CreateDirectory(Path.Combine(webRoot,"CustomIcons"));
     var webJson=Encoding.UTF8.GetBytes("{\"SearchSources\":[{\"Title\":\"Test\",\"Url\":\"https://example.com/?q={q}\",\"CustomIcon\":true,\"Icon\":\"test.png\"}]}");
@@ -399,6 +401,9 @@ try
     File.WriteAllText(Path.Combine(diagnosticDir,"runtime.log"),"diagnostic");
     Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed) &&
         Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"only explicit diagnostic-log policy permits extra logs");
+    File.WriteAllBytes(Path.Combine(diagnosticDir,"disguised.log"),new byte[]{0x4d,0x5a,0,0});
+    Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"binary payload disguised as a diagnostic log is rejected");
+    File.Delete(Path.Combine(diagnosticDir,"disguised.log"));
     File.WriteAllText(Path.Combine(diagnosticDir,"extra.dll"),"unexpected code");
     Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"extra executable rejected even in logs");
     Directory.Delete(diagnosticDir,true);

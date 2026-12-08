@@ -48,7 +48,7 @@ internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
             _ = task.ContinueWith(completed =>
             {
                 lock (gate)
-                    if (entries.TryGetValue(key,out var entry) && ReferenceEquals(entry.Task,completed))
+                    if (entries.TryGetValue(key,out var entry) && ReferenceEquals(entry.Task,completed) && entry.Completed == null)
                         entries[key] = entry with { Completed = clock.GetUtcNow() };
             },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
             return (task,true);
