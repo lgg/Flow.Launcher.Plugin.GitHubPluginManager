@@ -25,7 +25,7 @@ internal sealed partial class Manager
             if (!string.Equals(existing.ID, manifest.ID, StringComparison.Ordinal) || manifest.Version != backup.Version)
                 throw new InvalidDataException("Backup does not match the tracked plugin.");
             if (Versions.Parse(existing.Version) == null) throw new InvalidDataException("Invalid installed version.");
-            if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory)))
+            if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs)))
                 throw new InvalidOperationException("The saved package is already installed.");
             var current = await MakeBackup(existing);
             var pending = ToPending(normalized, manifest, "rollback") with
@@ -67,7 +67,7 @@ internal sealed partial class Manager
             var backup = source.Backup ?? throw new InvalidOperationException("The original backup is missing.");
             var original = VerifiedArchive(backup.FileName, backup.Sha256);
             if (installed.Version != backup.Version ||
-                !await Task.Run(() => Packages.MatchesDirectory(original, installed.PluginDirectory)))
+                !await Task.Run(() => Packages.MatchesDirectory(original, installed.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs)))
                 throw new InvalidOperationException("The installed files match neither saved package. No files were removed. Inspect the plugin or cancel the operation.");
 
             if (!await api.UninstallPluginAsync(installed, false))
@@ -196,7 +196,7 @@ internal sealed partial class Manager
         {
             EnsureUserPlugin(installed);
             var backup=source.Backup??throw new InvalidOperationException("Missing original backup.");
-            if(installed.Version!=backup.Version||!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),installed.PluginDirectory)))
+            if(installed.Version!=backup.Version||!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),installed.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs)))
                 throw new InvalidOperationException("Original plugin does not match its saved backup. Recovery journal retained.");
             string normalized=NewArchive();
             try

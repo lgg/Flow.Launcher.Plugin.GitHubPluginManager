@@ -40,11 +40,16 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     }
     private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Keyword,string Command),ReviewKey> lastCompleted = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ReviewKey,(List<Result> Results,string State)> completedPresentation=new();
+    private string PresentationState(ReviewKey key)=>manager!.ReviewLocalState(Aggregate(key.Command)?null:key.Source,includePresentation:true);
+    private bool CurrentPresentation(ReviewKey key,List<Result> results)=>
+        completedPresentation.TryGetValue(key,out var presentation)&&ReferenceEquals(presentation.Results,results)&&presentation.State==PresentationState(key);
     private static bool SourceCommand(string command)=>command.Split(' ',2)[0] is "source" or "install" or "update" or "replace" or "bind" or "adopt";
     private bool LocalOnlyRefresh(ReviewKey key)=>
         SourceCommand(key.Command)&&lastCompleted.TryGetValue((key.Keyword,key.Command),out var previous)&&
         previous.Credentials==key.Credentials&&previous.StateRevision==key.StateRevision&&previous.Source==key.Source&&
-        previous.LocalState!=key.LocalState&&reviews.Find(previous)?.IsCompletedSuccessfully==true;
+        reviews.Find(previous) is {IsCompletedSuccessfully:true} task &&
+        (previous.LocalState!=key.LocalState||!CurrentPresentation(previous,task.Result));
     private Func<CancellationToken,Task<List<Result>>> CachedSourceWork(ReviewKey key,Func<CancellationToken,Task<List<Result>>> original)
     {
         if(key.Source==null||!LocalOnlyRefresh(key))return original;
@@ -78,6 +83,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         Volatile.Write(ref activeReview,null);
         reviews.Dispose();
         lastCompleted.Clear();
+        completedPresentation.Clear();
         manager?.StopWatch();
     }
 
@@ -166,8 +172,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 case "native-cancel":
                 case "native-recover":
                     if(arg.Length==0)
-                        return manager.NativeOperations().Select(n=>Navigate(keyword,n.Package.PluginId+" · "+(n.RestoreOriginal?"restore original "+n.Original!.Version:n.Package.Kind+" "+n.Package.Version),
-                            "Saved native package",command+" "+n.Package.PluginId,100)).DefaultIfEmpty(Info("No pending native operations","")).ToList();
+                    {
+                        var journals=await Task.Run(manager.NativeJournals,token);
+                        return journals.Select(j=>j.Operation is { } n
+                            ? Navigate(keyword,n.Package.PluginId+" · "+(n.RestoreOriginal?"restore original "+n.Original!.Version:n.Package.Kind+" "+n.Package.Version),
+                                "Saved native package",command+" "+n.Package.PluginId,100)
+                            : Info("Invalid native journal — "+j.FileName,"Preserved for inspection ("+j.Error+"). Other operations remain available."))
+                            .DefaultIfEmpty(Info("No pending native operations","")).ToList();
+                    }
                     return [Run(command=="native-resume"?"Resume native package":command=="native-cancel"?"Cancel native operation":"Recover original native package",
                         arg,()=>command=="native-resume"?manager.ResumeNative(arg):command=="native-cancel"?manager.CancelNative(arg):manager.RecoverNative(arg))];
                 case "remove":
@@ -479,14 +491,16 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         var task = reviews.Find(key);
         if (task is { IsCompleted: false })
             return [Info("Checking GitHub…",command + " · results will refresh automatically.")];
+        bool presentationChanged=task is {IsCompletedSuccessfully:true}&&!CurrentPresentation(key,task.Result);
+        bool rebuild=task==null||presentationChanged;
         var refresh = new Result
         {
-            Title = task == null ? (LocalOnlyRefresh(key)?"Refresh local results":"Check GitHub releases") : "Check again",
+            Title = rebuild ? (LocalOnlyRefresh(key)?"Refresh local results":"Check GitHub releases") : "Check again",
             SubTitle = command + " · network checks run only after selection; no files are changed.",
-            IcoPath = Icon, Score = task == null ? 200 : 5,
-            Action = actionContext => { _ = StartReview(keyword,key,task==null?CachedSourceWork(key,work):work); return false; }
+            IcoPath = Icon, Score = rebuild ? 200 : 5,
+            Action = actionContext => { _ = StartReview(keyword,key,rebuild?CachedSourceWork(key,work):work); return false; }
         };
-        if (task == null) return [refresh];
+        if (rebuild) return [refresh];
         if (task.IsCompletedSuccessfully) return [..task.Result,refresh];
         return [Info("GitHub check failed",ReviewError(task.Exception?.GetBaseException())),refresh];
     }
@@ -529,6 +543,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             var started = reviews.Start(key,async ct =>
             {
                 var results = await work(ct);
+                string presentation=PresentationState(key);
                 foreach (var result in results)
                 {
                     var action = result.Action;
@@ -537,7 +552,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     {
                         var current = reviews.Find(key);
                         if (!IsCurrent(key) || current?.IsCompletedSuccessfully != true ||
-                            !ReferenceEquals(current.Result,results))
+                            !ReferenceEquals(current.Result,results)||!CurrentPresentation(key,results))
                         {
                             NotifyInvalidated(keyword,key,publish:current==null);
                             return false;
@@ -545,6 +560,9 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                         return action(actionContext);
                     };
                 }
+                // Presentation changes computed by this review belong to its completed result, not its input key.
+                if(completedPresentation.Count>64)completedPresentation.Clear();
+                completedPresentation[key]=(results,presentation);
                 return results;
             });
             task = started.Task;

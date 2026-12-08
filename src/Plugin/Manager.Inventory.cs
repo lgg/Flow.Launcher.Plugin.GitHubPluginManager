@@ -47,7 +47,7 @@ internal sealed partial class Manager
         return Path.Combine(pluginRoot,relative.Split(Path.DirectorySeparatorChar)[0]);
     }
 
-    internal string ReviewLocalState(Source? source)
+    internal string ReviewLocalState(Source? source,bool includePresentation=false)
     {
         var all=UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata));
         IEnumerable<PluginMetadata> selected=source?.PluginId!=null?all.Where(p=>string.Equals(p.ID,source.PluginId,StringComparison.OrdinalIgnoreCase)):all;
@@ -72,7 +72,7 @@ internal sealed partial class Manager
                 Modified=Modified(p.ID),Candidate=candidate,Catalog=catalogRows,BoundRepo=bound?.Repo,
                 BindingRevision=relevant&&p.ID!=null?Store.PluginBindingRevision(p.ID):0,
                 Epoch=string.IsNullOrEmpty(p.PluginDirectory)?0:DirectoryEpoch(Path.TrimEndingDirectorySeparator(p.PluginDirectory)),
-                InvalidDisplay=!string.IsNullOrEmpty(p.PluginDirectory)&&invalidDisplay.ContainsKey(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
+                InvalidDisplay=includePresentation&&!string.IsNullOrEmpty(p.PluginDirectory)&&invalidDisplay.ContainsKey(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
             };
         }).OrderBy(p=>p.ID,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.PluginDirectory,StringComparer.OrdinalIgnoreCase);
         return System.Text.Json.JsonSerializer.Serialize(new{Rows=rows,CatalogAvailable=catalogAvailable,Overflow=Volatile.Read(ref watcherOverflow)});

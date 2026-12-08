@@ -158,7 +158,7 @@ public static class Packages
         SafePath(m.IcoPath.Replace('\\','/'));
     }
 
-    // Release verification can exclude narrowly identified diagnostic logs; recovery compares every file.
+    // Every archived file must match. Only callers explicitly permitting diagnostics may accept extra bounded logs.
     public static bool MatchesDirectory(string archive, string directory, bool allowDiagnosticLogs = false)
     {
         if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
@@ -300,11 +300,28 @@ public static class Packages
             entries.OrderBy(x=>x.Path,StringComparer.OrdinalIgnoreCase)))):null;
     }
 
-    public static void BackupDirectory(string directory, string output)
+    public static void BackupDirectory(string directory, string output,bool omitDiagnosticLogs=false,string? referenceArchive=null)
     {
         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
-        long total = 0;
+        long total = 0,diagnosticBytes=0;
         int count = 0;
+        var preserve=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if(referenceArchive!=null)
+        {
+            using var reference=ZipFile.OpenRead(referenceArchive);
+            foreach(var entry in reference.Entries)preserve.Add(SafePath(entry.FullName));
+        }
+        if(omitDiagnosticLogs)
+        {
+            var manifestPath=Path.Combine(directory,"plugin.json");
+            if((File.GetAttributes(manifestPath)&FileAttributes.ReparsePoint)!=0||new FileInfo(manifestPath).Length>128*1024)
+                throw new InvalidDataException("Unsafe backup manifest.");
+            using var document=JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+            var manifest=document.RootElement.Deserialize<Manifest>()??throw new InvalidDataException("Invalid backup manifest.");
+            ValidateManifest(manifest);
+            preserve.Add(SafePath(manifest.ExecuteFileName.Replace('\\','/')));
+            preserve.Add(SafePath(manifest.IcoPath.Replace('\\','/')));
+        }
         using var zip = ZipFile.Open(output, ZipArchiveMode.Create);
         void Walk(string current)
         {
@@ -314,10 +331,15 @@ public static class Packages
             {
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("Backup contains a file link.");
+                if(++count>EntryLimit)throw new InvalidDataException("Backup exceeds entry limit.");
+                var relative = SafePath(Path.GetRelativePath(directory, file).Replace('\\','/'));
+                // Preserve known package members and manifest-declared files even if their names resemble diagnostics.
+                if(omitDiagnosticLogs&&!preserve.Contains(relative)&&relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase)&&
+                    relative.Count(c=>c=='/')==1&&relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase)&&
+                    ReadDiagnosticLog(file,ref diagnosticBytes))continue;
                 var info = new FileInfo(file);
                 total = checked(total + info.Length);
-                if (total > ExpandedLimit || ++count > EntryLimit) throw new InvalidDataException("Backup exceeds limits.");
-                var relative = SafePath(Path.GetRelativePath(directory, file).Replace('\\','/'));
+                if (total > ExpandedLimit) throw new InvalidDataException("Backup exceeds limits.");
                 using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var target = zip.CreateEntry(relative, CompressionLevel.Optimal).Open();
                 CopyExact(input, target, info.Length);
