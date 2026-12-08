@@ -102,7 +102,7 @@ internal sealed partial class Manager
             }
         }
         catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name); }
-        verified.TryRemove(metadata.ID,out _);
+        if(verified.TryRemove(metadata.ID,out _)&&packageWatcher!=null)InvalidatePackageVerification();
         return false;
     }
 

@@ -61,7 +61,10 @@ internal sealed partial class Manager
         }
         catch (Exception ex)
         {
-            if (!Modified(manifest.ID) && Installed(manifest.ID)==null && !PathPresent(Destination(manifest)))
+            bool unchanged=false;
+            try{unchanged=!Modified(manifest.ID)&&Installed(manifest.ID)==null&&!PathPresent(Destination(manifest));}
+            catch(Exception checkError){api.LogWarn(nameof(Manager),"Cannot prove unchanged install state: "+checkError.GetType().Name);}
+            if (unchanged)
             {
                 Store.Put(BeforeForwardUpdate(staged));
                 throw new InvalidOperationException("Flow rejected installation without leaving files. The original source was restored.",ex);

@@ -641,9 +641,32 @@ try
         Check(ReferenceEquals(sourcePush.Query,sourceQuery)&&sourcePush.Results.Any(result=>result.Title.Contains("plugin.zip")),
             "source command updates the open launcher through IResultUpdated");
         await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using(var queryGate=new ManualResetEventSlim())
+        using(var switched=new CancellationTokenSource())
+        {
+            reviewGate=queryGate;
+            reviewEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            liveResults=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var activeSource=await launcher.QueryAsync(sourceQuery,switched.Token);
+            activeSource.Single(x=>x.Title=="Check again").Action!(null!);
+            await reviewEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            switched.Cancel();
+            await launcher.QueryAsync(LauncherQuery("help"),default);
+            queryGate.Set();
+            Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete"&&!liveResults.Task.IsCompleted,
+                "completed review does not overwrite another launcher query");
+            reviewGate=null;
+            reviewEntered=null;
+        }
         await manager.Add("owner/unrelated-review-source");
         Check((await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
             "unrelated source mutation does not evict a repository review");
+        var beforeSourceRevision=manager.Store.SourceRevision;
+        manager.Store.SetWatch(!manager.Store.Watch);
+        Check(manager.Store.SourceRevision==beforeSourceRevision &&
+            (await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
+            "notification preferences do not invalidate repository release reviews");
         var beforeRevision=manager.Store.Revision;
         await manager.Configure(reviewRepo,prerelease:true);
         Check(manager.Store.Revision>beforeRevision &&

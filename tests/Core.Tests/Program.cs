@@ -316,6 +316,24 @@ try
     Check(OfflineSettings.Apply(requestPath,()=>{}).Status=="Complete","offline restore idempotent");
     Check(OfflineSettings.Rollback(requestPath,()=>{}).Status=="Rolled back","offline rollback");
     Check(File.ReadAllBytes(targetFile).SequenceEqual(original)&&File.ReadAllBytes(hostSettings).SequenceEqual(hostJson),"rollback preserves original bytes");
+    string driftStage=Path.Combine(flowRoot,"Settings","Plugins","GitHubPluginManager","portable-profiles","offline",Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(driftStage,"payload"));
+    File.WriteAllBytes(Path.Combine(driftStage,"payload","0.json"),desired);
+    string driftRequest=Path.Combine(driftStage,"request.json");
+    OfflineSettings.WriteJson(driftRequest,offline with{Preferences=[]});
+    byte[] external=Encoding.UTF8.GetBytes("{\"value\":99}");
+    bool drifted=false;
+    Reject(()=>OfflineSettings.Apply(driftRequest,()=>
+    {
+        if(!drifted&&File.ReadAllBytes(targetFile).SequenceEqual(desired))
+        {
+            drifted=true;
+            File.WriteAllBytes(targetFile,external);
+        }
+    }),"readback detects an external write and refuses to mark transaction complete");
+    Check(drifted&&File.ReadAllBytes(targetFile).SequenceEqual(external)&&
+        File.ReadAllText(Path.Combine(driftStage,"transaction.json")).Contains("prepared"),"external change preserved and journal remains prepared");
+    File.WriteAllBytes(targetFile,original);
     string iconStage=Path.Combine(flowRoot,"Settings","Plugins","GitHubPluginManager","portable-profiles","offline",Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(Path.Combine(iconStage,"payload"));
     File.WriteAllBytes(Path.Combine(iconStage,"payload","0.json"),png);

@@ -27,6 +27,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
     private void ObserveReview(Query query,CancellationToken token,string keyword,string command) =>
         Volatile.Write(ref activeReview,new ReviewView(query,token,keyword,command.Trim()));
+    // Flow validates the original query and cancellation token before replacing its result rows.
     private void PublishReview(string keyword,string command,List<Result> results)
     {
         var view = Volatile.Read(ref activeReview);
@@ -463,7 +464,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         var key = ReviewIdentity(keyword,command,source);
         var task = reviews.Find(key);
         if (task is { IsCompleted: false })
-            return [Info("Checking GitHub…",command + " · a notification will appear when the check finishes.")];
+            return [Info("Checking GitHub…",command + " · results will refresh automatically.")];
         var refresh = new Result
         {
             Title = task == null ? "Check GitHub releases" : "Check again",
@@ -524,7 +525,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                         if (!IsCurrent(key) || current?.IsCompletedSuccessfully != true ||
                             !ReferenceEquals(current.Result,results))
                         {
-                            NotifyInvalidated(keyword,key);
+                            NotifyInvalidated(keyword,key,publish:current==null);
                             return false;
                         }
                         return action(actionContext);
@@ -544,7 +545,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 context.API.ShowMsgWithButton("GitHub check complete","Review results",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);
             }
-            else NotifyInvalidated(keyword,key);
+            else NotifyInvalidated(keyword,key,publish:reviews.Find(key)==null||!IsCurrent(key));
         }
         catch (Exception ex)
         {
@@ -558,15 +559,15 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 context.API.ShowMsgWithButton("GitHub check failed","Review / retry",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),message);
             }
-            else NotifyInvalidated(keyword,key);
+            else NotifyInvalidated(keyword,key,publish:reviews.Find(key)==null||!IsCurrent(key));
         }
     }
 
-    private void NotifyInvalidated(string keyword,ReviewKey key)
+    private void NotifyInvalidated(string keyword,ReviewKey key,bool publish=true)
     {
         var current = Volatile.Read(ref activeReview);
         var fresh=ReviewIdentity(keyword,key.Command,key.Source==null?null:manager!.Store.Find(key.Source.Repo));
-        if(current != null && current.Keyword==keyword && current.Command==key.Command && !current.Token.IsCancellationRequested &&
+        if(publish && current != null && current.Keyword==keyword && current.Command==key.Command && !current.Token.IsCancellationRequested &&
             (fresh==key || reviews.Find(fresh)==null))
             PublishReview(keyword,key.Command,[Info("GitHub check needs refresh","Plugin state or credentials changed."),
                 Navigate(keyword,"Review / retry",key.Command,key.Command,90)]);
