@@ -26,16 +26,85 @@ internal sealed partial class Manager
     private readonly ConcurrentDictionary<string,(Backup Receipt,string Directory,string Version)> verified = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim labelGate = new(1,1);
     private Window? managerWindow;
+    private FileSystemWatcher? packageWatcher;
+    private long packageEpoch;
+    private int refreshScheduled;
+
+    private void StartPackageWatcher()
+    {
+        if(packageWatcher!=null||!Directory.Exists(pluginRoot))return;
+        try
+        {
+            packageWatcher=new FileSystemWatcher(pluginRoot)
+            {
+                IncludeSubdirectories=true,
+                NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.LastWrite|NotifyFilters.Size|NotifyFilters.Attributes
+            };
+            packageWatcher.Changed+=PackageChanged;
+            packageWatcher.Created+=PackageChanged;
+            packageWatcher.Deleted+=PackageChanged;
+            packageWatcher.Renamed+=PackageChanged;
+            packageWatcher.Error+=(_,_)=>InvalidatePackageVerification();
+            packageWatcher.EnableRaisingEvents=true;
+        }
+        catch(Exception ex)
+        {
+            packageWatcher?.Dispose();packageWatcher=null;
+            api.LogWarn(nameof(Manager),"Cannot watch installed packages: "+ex.GetType().Name);
+        }
+    }
+
+    private void PackageChanged(object sender,FileSystemEventArgs args)=>InvalidatePackageVerification();
+
+    private void InvalidatePackageVerification()
+    {
+        Interlocked.Increment(ref packageEpoch);
+        verified.Clear();
+        if(Volatile.Read(ref stopped)!=0||Interlocked.Exchange(ref refreshScheduled,1)!=0)return;
+        _=RefreshAfterPackageChange();
+    }
+
+    private async Task RefreshAfterPackageChange()
+    {
+        long epoch=Volatile.Read(ref packageEpoch);
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(750),lifetime.Token);
+            epoch=Volatile.Read(ref packageEpoch);
+            await RefreshLabelsSafe();
+        }
+        catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}
+        finally
+        {
+            Interlocked.Exchange(ref refreshScheduled,0);
+            if(Volatile.Read(ref stopped)==0&&epoch!=Volatile.Read(ref packageEpoch)&&Interlocked.Exchange(ref refreshScheduled,1)==0)
+                _=RefreshAfterPackageChange();
+        }
+    }
 
     private static Backup MakeReceipt(string path, Manifest manifest) =>
         new(Path.GetFileName(path), Packages.Hash(path), manifest.Version, DateTimeOffset.UtcNow);
-    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind is "replace" or "update" ?
+    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind is "replace" or "update" or "install" ?
         new Backup(pending.FileName,pending.Sha256,pending.Version,DateTimeOffset.UtcNow) : null;
 
-    internal bool IsManaged(PluginMetadata metadata, Source? source) =>
-        source?.Receipt is { } receipt && source.Pending == null && !Modified(metadata.ID) &&
-        verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&
-        match.Directory == metadata.PluginDirectory && match.Version == metadata.Version;
+    internal bool IsManaged(PluginMetadata metadata, Source? source)
+    {
+        if (source?.Receipt is not { } receipt || source.Pending != null || Modified(metadata.ID) ||
+            receipt.Version!=metadata.Version || !IsUserPlugin(metadata)) return false;
+        long epoch=Volatile.Read(ref packageEpoch);
+        try
+        {
+            if (Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),metadata.PluginDirectory,allowDiagnosticLogs:true) &&
+                Store.Find(source.Repo)==source && !Modified(metadata.ID) && epoch==Volatile.Read(ref packageEpoch))
+            {
+                verified[metadata.ID]=(receipt,metadata.PluginDirectory,metadata.Version);
+                if(epoch==Volatile.Read(ref packageEpoch))return true;
+            }
+        }
+        catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name); }
+        if(verified.TryRemove(metadata.ID,out _)&&packageWatcher!=null)InvalidatePackageVerification();
+        return false;
+    }
 
     private bool IsUserPlugin(PluginMetadata metadata) => ClassifyLocation(metadata).Allowed;
 
@@ -73,6 +142,7 @@ internal sealed partial class Manager
                     !duplicates.Contains(metadata.ID) && IsUserPlugin(metadata) && source.Receipt.Version == metadata.Version)
                     checks.Add((metadata,source));
             }
+            long epoch=Volatile.Read(ref packageEpoch);
             verified.Clear();
             foreach (var (metadata,source) in checks)
             {
@@ -81,8 +151,11 @@ internal sealed partial class Manager
                     var receipt = source.Receipt!;
                     var directory = metadata.PluginDirectory;
                     if (await Task.Run(() => Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),directory,allowDiagnosticLogs:true)) &&
-                        Store.Find(source.Repo) == source && !Modified(metadata.ID))
+                        Store.Find(source.Repo) == source && !Modified(metadata.ID) && epoch==Volatile.Read(ref packageEpoch))
+                    {
                         verified[metadata.ID] = (receipt,directory,metadata.Version);
+                        if(epoch!=Volatile.Read(ref packageEpoch))verified.TryRemove(metadata.ID,out _);
+                    }
                 }
                 catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot verify managed package " + metadata.ID + ": " + ex.GetType().Name); }
             }
@@ -101,7 +174,10 @@ internal sealed partial class Manager
                     var source = current.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
                     if (source == null || !IsUserPlugin(metadata)) continue;
                     var original = metadata.Description ?? "";
-                    var applied = Inventory.Annotate(original,IsManaged(metadata,source),source.Adopted);
+                    bool checkedMatch = source.Receipt is { } receipt && source.Pending == null && !Modified(metadata.ID) &&
+                        verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&
+                        match.Directory == metadata.PluginDirectory && match.Version == metadata.Version;
+                    var applied = Inventory.Annotate(original,checkedMatch,source.Adopted);
                     labels[metadata] = (original,applied);
                     metadata.Description = applied;
                 }
@@ -200,8 +276,7 @@ internal sealed partial class Manager
 
     internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)
     {
-        List<InventoryRow> rows = [];
-        await OnUi(() => rows = LocalInventory());
+        var rows=await Task.Run(LocalInventory,token);
         using var limit = new SemaphoreSlim(4);
         var tasks = rows.Select(async row =>
         {
@@ -226,7 +301,7 @@ internal sealed partial class Manager
         var metadata = Installed(row.Id) ?? throw new InvalidOperationException("Installed plugin disappeared. Scan again.");
         EnsureUserPlugin(metadata);
         if (Modified(metadata.ID)) throw new InvalidOperationException("Restart Flow Launcher first.");
-        var fresh = LocalInventory().SingleOrDefault(p => p.Id == row.Id);
+        var fresh = (await Task.Run(LocalInventory)).SingleOrDefault(p => p.Id == row.Id);
         if (fresh == null || !fresh.UserPlugin || fresh.Repo != row.Repo || fresh.Source?.PluginId != null)
             throw new InvalidOperationException("The source changed. Scan again.");
         var source = fresh.Source ?? new Source(row.Repo);

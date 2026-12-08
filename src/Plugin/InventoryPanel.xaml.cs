@@ -25,7 +25,7 @@ public partial class InventoryPanel : UserControl
         if (busy) return;
         releases.Clear();
         releaseStatuses.Clear();
-        ReloadLocal();
+        _=Work(async token=>await ReloadLocal(token));
     }
 
     internal InventoryPanel(Manager manager,IPublicAPI api)
@@ -36,10 +36,10 @@ public partial class InventoryPanel : UserControl
         ready = true;
         Loaded += async (_,_) => await Work(async token =>
         {
-            ReloadLocal();
+            await ReloadLocal(token);
             await manager.RefreshLabelsSafe();
             token.ThrowIfCancellationRequested();
-            ReloadLocal();
+            await ReloadLocal(token);
             await Scan(false,token);
         });
         Unloaded += (_,_) => active?.Cancel();
@@ -61,11 +61,13 @@ public partial class InventoryPanel : UserControl
         finally { active = null; busy = false; RefreshActions(); BusyChanged?.Invoke(false); }
     }
 
-    private void ReloadLocal()
+    private async Task ReloadLocal(CancellationToken token=default)
     {
         var old = entries.Where(x => x.Repo != null && (x.Identity != null || x.Error != null))
             .GroupBy(x => x.Repo!).ToDictionary(g => g.Key,g => g.First(),StringComparer.OrdinalIgnoreCase);
-        entries = manager.LocalInventory().Select(row => row.Repo != null && old.TryGetValue(row.Repo,out var prev) ?
+        var local=await Task.Run(manager.LocalInventory,token);
+        token.ThrowIfCancellationRequested();
+        entries = local.Select(row => row.Repo != null && old.TryGetValue(row.Repo,out var prev) ?
             row with { Identity = row.UserPlugin ? prev.Identity : null, Error = row.UserPlugin ? prev.Error : null } : row).ToList();
         foreach (var source in manager.Store.Snapshot().Where(s => !entries.Any(r => r.Source?.Repo == s.Repo)))
             entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,source.PluginId == null ? "Unknown" : "Not installed",
@@ -179,13 +181,13 @@ public partial class InventoryPanel : UserControl
             selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
         RollbackButton.IsEnabled = !busy && canChange && selected?.Source?.Backup != null && !pending && selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
         ResumeButton.IsEnabled = !busy && pending && selected?.UserPlugin == true;
-        RecoverButton.IsEnabled = !busy && pending && selected?.Version == "Not installed";
+        RecoverButton.IsEnabled = !busy && pending && selected?.Version == "Not installed" && selected?.Source?.Pending?.Kind!="install";
         RemoveButton.IsEnabled = !busy && selected?.Source != null && !pending && selected.Repo != Manager.SelfRepo;
         RepoButton.IsEnabled = !busy && selected?.Repo != null;
         RepoButton.Visibility = selected?.Repo != null ? Visibility.Visible : Visibility.Collapsed;
         ChannelButton.IsEnabled = FilterButton.IsEnabled = Prerelease.IsEnabled = AssetPattern.IsEnabled = !busy && selected?.Source != null && !pending;
         TagButton.IsEnabled=ReleaseTag.IsEnabled=!busy&&selected?.Source!=null&&!pending&&selected.Repo!=Manager.SelfRepo;
-        CancelButton.IsEnabled = !busy && pending && selected?.Version != "Not installed";
+        CancelButton.IsEnabled = !busy && pending && (selected?.Version != "Not installed" || selected?.Source?.Pending?.Kind=="install");
     }
 
     private async Task CheckSelected(CancellationToken token)
@@ -225,7 +227,7 @@ public partial class InventoryPanel : UserControl
         {
             releases.Clear();
             releaseStatuses.Clear();
-            ReloadLocal();
+            await ReloadLocal();
         }
     }
     private async void Scan_Click(object sender,RoutedEventArgs e) => await Work(token => Scan(true,token));

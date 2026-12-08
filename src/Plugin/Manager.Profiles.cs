@@ -80,7 +80,7 @@ internal sealed partial class Manager
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(Exception ex){api.LogWarn(nameof(Manager),"Catalog unavailable during profile export: "+ex.GetType().Name);}
         api.SaveAppAllSettings();
-        return ExportProfile();
+        return await Task.Run(ExportProfile,token);
     }
     internal PortableProfile ExportProfile()
     {

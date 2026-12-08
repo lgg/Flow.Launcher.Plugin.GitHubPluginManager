@@ -45,6 +45,11 @@ internal sealed partial class Manager
         var installed = Installed(pending.PluginId);
         if (Modified(pending.PluginId)) throw new InvalidOperationException("Restart Flow Launcher before resuming.");
         var input = VerifiedArchive(pending.FileName, pending.Sha256);
+        if (pending.Kind == "install")
+        {
+            await ResumeInitialInstall(source,installed,input);
+            return;
+        }
         if (pending.Kind == "update")
         {
             await ResumeForwardUpdate(source,installed,input);
@@ -82,6 +87,7 @@ internal sealed partial class Manager
             EnsureDestinationAvailable(manifest);
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                 throw new InvalidOperationException("Flow rejected restoration. The pending archive is retained for retry.");
+            await VerifyStagedPackage(manifest,normalized);
             Store.Put(source with { Pending = null, Name = manifest.Name, PluginId = manifest.ID, Receipt = ReplacementReceipt(pending) });
             RestartNotice("Restoration ready", manifest.Name + " " + manifest.Version + ". Restart to load it.");
         }
@@ -94,6 +100,7 @@ internal sealed partial class Manager
         if (source.Pending == null) throw new InvalidOperationException("No pending operation.");
         if (Installed(source.PluginId) != null || Modified(source.PluginId))
             throw new InvalidOperationException("Restart after removal before recovering the original package.");
+        if (source.Pending.Kind=="install") throw new InvalidOperationException("A first installation has no original package to recover. Resume or cancel it.");
         var backup = source.Backup ?? throw new InvalidOperationException("No original backup is available.");
         var input = VerifiedArchive(backup.FileName, backup.Sha256);
         string normalized = NewArchive();
@@ -108,11 +115,23 @@ internal sealed partial class Manager
             EnsureDestinationAvailable(manifest);
             if (source.Pending.Kind == "update")
             {
+                string pendingNormalized=NewArchive();
+                try
+                {
+                    var target=await Task.Run(()=>Packages.Normalize(VerifiedArchive(source.Pending.FileName,source.Pending.Sha256),pendingNormalized));
+                    ValidateIdentity(source,target);
+                    if(target.ID!=source.Pending.PluginId||target.Version!=source.Pending.Version)
+                        throw new InvalidDataException("Pending update package identity has changed.");
+                    if(PathPresent(Destination(target)))
+                        throw new InvalidOperationException("The new plugin directory remains on disk. Resolve the conflict before restoring the original backup.");
+                }
+                finally { DeleteTemporary(pendingNormalized); }
                 string originalPath = Path.Combine(pluginRoot,source.Pending.Prior!.OriginalDirectory);
                 if (PathPresent(originalPath))
                     throw new InvalidOperationException("The original plugin directory remains on disk but is not loaded. Resolve it before restoring the backup.");
                 if (!api.InstallPlugin(ToUserPlugin(manifest,repo,normalized),normalized))
                     throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
+                await VerifyStagedPackage(manifest,normalized);
                 Store.Put(BeforeForwardUpdate(source));
                 RestartNotice("Original package restored",manifest.Name + " " + manifest.Version);
                 return;
@@ -122,6 +141,7 @@ internal sealed partial class Manager
             normalized = "";
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, saved), saved))
                 throw new InvalidOperationException("Flow rejected recovery. The recovery journal is retained.");
+            await VerifyStagedPackage(manifest,saved);
             Store.Put(source with { Pending = null, Name = manifest.Name, Receipt = null });
             RestartNotice("Original package restored", manifest.Name + " " + manifest.Version);
         }
@@ -133,6 +153,22 @@ internal sealed partial class Manager
         var source = Require(repo);
         if (source.Pending == null) throw new InvalidOperationException("No pending operation.");
         var installed = Installed(source.PluginId);
+        if(source.Pending.Kind=="install")
+        {
+            string normalized=NewArchive();
+            try
+            {
+                var target=await Task.Run(()=>Packages.Normalize(VerifiedArchive(source.Pending.FileName,source.Pending.Sha256),normalized));
+                ValidateIdentity(source,target);
+                if(target.ID!=source.Pending.PluginId||target.Version!=source.Pending.Version||installed!=null||
+                    Modified(source.PluginId)||PathPresent(Destination(target)))
+                    throw new InvalidOperationException("Cannot cancel while any installation files remain. Resolve the conflict or resume first.");
+                Store.Put(BeforeForwardUpdate(source));
+                api.ShowMsg("Pending installation cleared","Saved package retained.");
+                return;
+            }
+            finally { DeleteTemporary(normalized); }
+        }
         if (installed == null || Modified(source.PluginId))
             throw new InvalidOperationException("Cannot cancel while the original plugin is absent or awaiting restart. Resume instead.");
         if (source.Pending.Kind == "update")
@@ -150,7 +186,23 @@ internal sealed partial class Manager
             }
             finally { DeleteTemporary(normalized); }
         }
-        else Store.Put(source with { Pending = null });
+        else
+        {
+            EnsureUserPlugin(installed);
+            var backup=source.Backup??throw new InvalidOperationException("Missing original backup.");
+            if(installed.Version!=backup.Version||!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),installed.PluginDirectory)))
+                throw new InvalidOperationException("Original plugin does not match its saved backup. Recovery journal retained.");
+            string normalized=NewArchive();
+            try
+            {
+                var target=await Task.Run(()=>Packages.Normalize(VerifiedArchive(source.Pending.FileName,source.Pending.Sha256),normalized));
+                ValidateIdentity(source,target);
+                if(!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(target),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(target)))
+                    throw new InvalidOperationException("A conflicting pending package directory exists. Resolve it first.");
+                Store.Put(source with { Pending = null });
+            }
+            finally{DeleteTemporary(normalized);}
+        }
         api.ShowMsg("Pending operation cleared", "All backup and pending ZIP archives were kept.");
     }
 }

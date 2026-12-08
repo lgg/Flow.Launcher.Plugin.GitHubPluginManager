@@ -129,6 +129,13 @@ public sealed class StateStore
     private readonly string file;
     private State state;
     private long revision;
+    private long sourceRevision;
+    private readonly Dictionary<string,long> repositoryRevisions=new(StringComparer.OrdinalIgnoreCase);
+    public long SourceRevision { get { lock (gate) return sourceRevision; } }
+    public long RepositoryRevision(string repo)
+    {
+        lock(gate)return repositoryRevisions.GetValueOrDefault(repo);
+    }
     public long Revision { get { lock (gate) return revision; } }
     public StateStore(string directory)
     {
@@ -156,9 +163,13 @@ public sealed class StateStore
     private static bool ValidPending(Source source)
     {
         if (source.Pending is not { } pending) return true;
-        if (source.PluginId == null || source.Backup == null || source.PluginId != pending.PluginId ||
+        if (source.PluginId == null || source.PluginId != pending.PluginId ||
             !ValidArchive(pending.FileName,pending.Sha256) || Versions.Parse(pending.Version) == null)
             return false;
+        if (pending.Kind == "install") return pending.Prior is { OriginalDirectory: "" } installPrior &&
+            (installPrior.PluginId == source.PluginId || installPrior.PluginId == null && source.Receipt == null && !source.Adopted) &&
+            installPrior.Backup == source.Backup;
+        if (source.Backup == null) return false;
         if (pending.Kind is "replace" or "rollback") return pending.Prior == null;
         return pending.Kind == "update" && pending.Prior is { } prior &&
             !string.IsNullOrEmpty(prior.OriginalDirectory) && Packages.SafeComponent(prior.OriginalDirectory) &&
@@ -222,6 +233,15 @@ public sealed class StateStore
                 stream.Flush(true);
             }
             File.Move(temp, file, true);
+            if (!state.Sources.SequenceEqual(next.Sources))
+            {
+                sourceRevision++;
+                var previous=state.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                var following=next.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                foreach(var repo in previous.Keys.Union(following.Keys,StringComparer.OrdinalIgnoreCase))
+                    if(previous.GetValueOrDefault(repo)!=following.GetValueOrDefault(repo))
+                        repositoryRevisions[repo]=sourceRevision;
+            }
             state = next;
             revision++;
         }

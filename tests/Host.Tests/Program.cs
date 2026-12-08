@@ -227,7 +227,19 @@ try
     Check(!await manager.Apply(repo,v1.Release,v1.Asset,false),"first package consent can decline");
     Check(flow.Installed.Count == 0 && manager.Require(repo).PluginId == null,"decline does not install or bind");
     flow.Consent = true;
-    Check(await manager.Apply(repo,v1.Release,v1.Asset,false),"install");
+    flow.FailInstall=true;
+    await Reject(()=>manager.Apply(repo,v1.Release,v1.Asset,false),"clean install refusal");
+    Check(manager.Require(repo).PluginId==null&&manager.Require(repo).Pending==null,"clean install restores original tracked source");
+    flow.FailInstall=false;
+    flow.PartialInstall=true;
+    await Reject(()=>manager.Apply(repo,v1.Release,v1.Asset,false),"partial install refusal");
+    Check(manager.Require(repo).Pending?.Kind=="install","partial installation retains journal");
+    await Reject(()=>manager.Cancel(repo),"cannot cancel partial installation");
+    flow.PartialInstall=false;
+    Directory.Delete(Path.Combine(profile,"Plugins","Fixture-1.0.0"),true);
+    manager=new Manager(context,github);
+    await manager.Resume(repo);
+    Check(manager.Require(repo).Pending==null,"initial installation journal resumes and finalizes");
     Check(manager.Require(repo).PluginId == id && flow.Modified.Contains(id),"bind after install");
     await Reject(() => manager.Apply(repo,v1.Release,v1.Asset,false),"restart gate");
     flow.Restart();
@@ -246,6 +258,7 @@ try
     await manager.RefreshLabelsSafe();
     Check(manager.LocalInventory().Single(x => x.Id == id).Status == "Managed","inventory distinguishes verified package");
     File.AppendAllText(Path.Combine(installedFixture.PluginDirectory,"Fixture.dll"),"external modification");
+    Check(!manager.IsManaged(installedFixture,manager.Require(repo)),"cached verification cannot override changed files");
     await manager.RefreshLabelsSafe();
     Check(installedFixture.Description.EndsWith(Inventory.TrackedLabel),"modified package is not falsely marked managed");
     File.WriteAllText(Path.Combine(installedFixture.PluginDirectory,"Fixture.dll"),"fixture 1.0.0 " + repo);
@@ -517,6 +530,24 @@ try
     Check(after.Where(s=>s.Plugin.Key is "native" or "github" or "track").All(s=>s.Action=="Skip"),"repeated profile apply is idempotent");
     var exported=manager.ExportProfile();
     Check(exported.Plugins.Single(p=>p.Id==nativeId).Source=="store"&&exported.Plugins.Single(p=>p.Id==githubId).Source=="github","export preserves source kind");
+    var native2=Publish("owner/native","2.0.0",nativeId,"NativeFixture");
+    flow.Catalog.Single(x=>x.ID==nativeId).Version="2.0.0";
+    flow.Catalog.Single(x=>x.ID==nativeId).UrlDownload=native2.Asset.DownloadUrl;
+    flow.StoreDownloads[native2.Asset.DownloadUrl]=downloads[native2.Asset.DownloadUrl];
+    var nativeProfile=new PortableProfile(1,"Native update",[new("native","NativeFixture","store",nativeId,Version:"latest")]);
+    var nativeBundle=new LoadedProfile(nativeProfile,new Dictionary<string,byte[]>(),"native-test");
+    var nativePlan=await manager.PlanProfile(nativeProfile,default);
+    flow.PartialUpdate=true;
+    var nativeFailure=await manager.ApplyProfile(nativeBundle,nativePlan.Where(x=>x.Allowed).ToArray(),_=>{},default);
+    Check(nativeFailure.Any(x=>x.Status=="Failed")&&manager.NativePendingFor(nativeId)?.Package.Kind=="update","native partial update persists recovery journal");
+    flow.PartialUpdate=false;
+    await Reject(()=>manager.CancelNative(nativeId),"native cancellation blocks conflicting target");
+    Directory.Delete(Path.Combine(profile,"Plugins","NativeFixture-2.0.0"),true);
+    manager=new Manager(context,github);
+    Check(manager.NativePendingFor(nativeId)!=null,"native recovery survives restart");
+    await manager.ResumeNative(nativeId);
+    Check(manager.NativePendingFor(nativeId)==null&&flow.Modified.Contains(nativeId),"native resume stages verified saved package");
+    flow.Restart();
     var badProfile=portableProfile with{Plugins=[new("bad","Mismatch","github","aabbccdd-wrong-plugin","owner/profileplugin","latest","managed")]};
     Check((await manager.PlanProfile(badProfile,default)).Any(s=>s.Action=="Conflict"),"profile mismatch is blocked");
     var cancelProfile=new PortableProfile(1,"Cancelled",[new("cancelled","Cancelled","github",Repository:"owner/cancelled",Management:"track",Install:false)]);
@@ -570,6 +601,11 @@ try
             return query;
         }
         var installQuery = LauncherQuery("install " + reviewRepo);
+        var liveResults = new TaskCompletionSource<ResultUpdatedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.ResultsUpdated += (_,args) =>
+        {
+            if(args.Results.Any(result=>result.Title.Contains("plugin.zip"))) liveResults.TrySetResult(args);
+        };
         var initial = await launcher.QueryAsync(installQuery,default);
         Check(initial.Single().Title.StartsWith("Track and check") && manager.Store.Find(reviewRepo) == null,
             "untracked install query immediately offers explicit tracking without modifying state");
@@ -577,6 +613,9 @@ try
         initial.Single().Action!(null!);
         Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10)) == "GitHub check complete",
             "explicit tracking and release lookup produce a completion notification");
+        var pushed = await liveResults.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(ReferenceEquals(pushed.Query,installQuery) && pushed.Results.Any(result=>result.Title.Contains("plugin.zip")),
+            "completed install review pushes actual results to the original launcher query without retyping");
         var reviewed = await launcher.QueryAsync(installQuery,default);
         Check(manager.Store.Find(reviewRepo) != null && reviewed.Any(result => result.Title.Contains("plugin.zip")) &&
             !flow.Installed.ContainsKey("9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918"),
@@ -594,7 +633,42 @@ try
         Check(updated.Any(result => result.Title.Contains("plugin.zip")) && updated.Any(result => result.Title == "Check again"),
             "update review has a package choice and explicit refresh action");
         flow.ReviewNotification = null;
+        var sourceQuery=LauncherQuery("source " + reviewRepo);
+        liveResults=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (await launcher.QueryAsync(sourceQuery,default)).Single().Action!(null!);
+        var sourcePush=await liveResults.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(ReferenceEquals(sourcePush.Query,sourceQuery)&&sourcePush.Results.Any(result=>result.Title.Contains("plugin.zip")),
+            "source command updates the open launcher through IResultUpdated");
+        await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using(var queryGate=new ManualResetEventSlim())
+        using(var switched=new CancellationTokenSource())
+        {
+            reviewGate=queryGate;
+            reviewEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            liveResults=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var activeSource=await launcher.QueryAsync(sourceQuery,switched.Token);
+            activeSource.Single(x=>x.Title=="Check again").Action!(null!);
+            await reviewEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            switched.Cancel();
+            await launcher.QueryAsync(LauncherQuery("help"),default);
+            queryGate.Set();
+            Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete"&&!liveResults.Task.IsCompleted,
+                "completed review does not overwrite another launcher query");
+            reviewGate=null;
+            reviewEntered=null;
+        }
+        await manager.Add("owner/unrelated-review-source");
+        Check((await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
+            "unrelated source mutation does not evict a repository review");
+        var beforeSourceRevision=manager.Store.SourceRevision;
+        manager.Store.SetWatch(!manager.Store.Watch);
+        Check(manager.Store.SourceRevision==beforeSourceRevision &&
+            (await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
+            "notification preferences do not invalidate repository release reviews");
         var beforeRevision=manager.Store.Revision;
+        var beforeRepoRevision=manager.Store.RepositoryRevision(reviewRepo);
         await manager.Configure(reviewRepo,prerelease:true);
         Check(manager.Store.Revision>beforeRevision &&
             (await launcher.QueryAsync(updateQuery,default)).Single().Title=="Check GitHub releases",
@@ -613,6 +687,7 @@ try
         }
         reviewGate=null;
         reviewEntered=null;
+        Check(manager.Store.RepositoryRevision(reviewRepo)>beforeRepoRevision,"reverting a source policy does not resurrect its earlier review revision");
         flow.ReviewNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
         updated.First(result=>result.Title.Contains("plugin.zip")).Action!(null!);
         Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check needs refresh" &&
@@ -639,6 +714,8 @@ public class FakeFlow : DispatchProxy
     public bool Consent = true;
     public bool FailUninstall;
     public bool FailUpdate;
+    public bool FailInstall;
+    public bool PartialInstall;
     public bool PartialUpdate;
     public TaskCompletionSource<string>? ReviewNotification;
     public List<UserPlugin> Catalog { get; } = [];
@@ -680,7 +757,15 @@ public class FakeFlow : DispatchProxy
                 }).ToList();
             case "PluginModified": return Modified.Contains((string)args[0]!);
             case "ShowMsgBox": return Consent ? MessageBoxResult.Yes : MessageBoxResult.No;
-            case "InstallPlugin": return Install((UserPlugin)args[0]!, (string)args[1]!);
+            case "InstallPlugin":
+                if(FailInstall)return false;
+                if(PartialInstall)
+                {
+                    var partial=(UserPlugin)args[0]!;
+                    ZipFile.ExtractToDirectory((string)args[1]!,Path.Combine(Profile,"Plugins",partial.Name+"-"+partial.Version));
+                    return false;
+                }
+                return Install((UserPlugin)args[0]!, (string)args[1]!);
             case "UpdatePluginAsync":
                 var old = (PluginMetadata)args[0]!;
                 var plugin = (UserPlugin)args[1]!;

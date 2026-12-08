@@ -26,7 +26,7 @@ internal sealed partial class Manager
             catch (Exception ex) { result.Add(new(entry,"Conflict",ex.Message,false)); }
         }
         var selectedIds=profile.Plugins.Where(x=>x.Id!=null).Select(x=>x.Id!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach(var local in LocalInventory().Where(x=>Packages.ValidId(x.Id)&&!selectedIds.Contains(x.Id)))
+        foreach(var local in (await Task.Run(LocalInventory,token)).Where(x=>Packages.ValidId(x.Id)&&!selectedIds.Contains(x.Id)))
             result.Add(new(new ProfilePlugin("keep:"+local.Id,local.Name,"manual",local.Id),"Keep","Not in profile; no removal.",false));
         return result;
     }
@@ -79,6 +79,10 @@ internal sealed partial class Manager
         }
         var installed = Installed(entry.Id);
         if (entry.Id != null && Modified(entry.Id)) return Step("Restart","Apply pending host changes before continuing.",false);
+        if(entry.Id!=null&&NativePendingFor(entry.Id) is { } native)
+            return entry.Source=="store"
+                ?Step("Resume Store operation","Review saved "+native.Package.Kind+" to "+native.Package.Version+" · "+native.Package.Sha256,true,manifestVersion:native.Package.Version)
+                :Step("Recovery pending","Finish the native Store operation before changing source or preferences.",false);
         if(entry.Source=="manual")
         {
             // Unknown distribution source is never installed or updated by a profile.
@@ -141,7 +145,7 @@ internal sealed partial class Manager
             return Step("Update",installed.Version+" → "+assetDetail+" from linked source.",true,selection,manifestVersion:manifest.Version);
         if (entry.Version is not (null or "latest") && current!=null && target!=null && target<current)
             return Step("Review replacement","Requested GitHub version is older; use explicit Replace if needed.",false);
-        if (entry.Management != "bind" && !source.Adopted && !IsManaged(installed,source))
+        if (entry.Management != "bind" && !source.Adopted && !await Task.Run(()=>IsManaged(installed,source),token))
             return Step("Adopt","Accept installed build without reinstalling; verify against "+assetDetail+".",true,selection,manifestVersion:manifest.Version);
         if (configDiff) return Step("Configure","Update source release policy; retain installed files.");
         return PreferenceStep(entry,installed);

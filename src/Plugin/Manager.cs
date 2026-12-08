@@ -125,10 +125,15 @@ internal sealed partial class Manager
     }
 
     internal string Archives => archiveRoot;
-    internal void StartWatch() => watchTask ??= WatchLoop(lifetime.Token);
+    internal void StartWatch()
+    {
+        StartPackageWatcher();
+        watchTask ??= WatchLoop(lifetime.Token);
+    }
     internal void StopWatch()
     {
         if (Interlocked.Exchange(ref stopped, 1) != 0) return;
+        packageWatcher?.Dispose();
         lifetime.Cancel();
         RestoreLabels();
         _ = ReleaseResources();
@@ -360,9 +365,12 @@ internal sealed partial class Manager
             throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
         bool matches = manifest.Version == existing.Version &&
             await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true));
-        if (IsManaged(existing,source) || source.Adopted && !matches)
+        bool receiptMatches=await Task.Run(()=>IsManaged(existing,source));
+        if (matches && receiptMatches || source.Adopted && !matches)
         {
-            if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version + " · current files unchanged. Use Replace explicitly to switch to an equal/older build.");
+            if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version +
+                (matches?" · selected release matches.":" · selected release does not match; current build not replaced.")+
+                " Use Replace explicitly to switch to an equal/older build.");
             return (true,false);
         }
         if (api.ShowMsgBox($"Manage installed {existing.Name} {existing.Version} using {source.Repo}?\nRelease version: {manifest.Version}\nPlugin ID verified: {manifest.ID}\n" +
@@ -478,11 +486,15 @@ internal sealed partial class Manager
                 if (replace) throw new InvalidOperationException("No installed plugin to replace. Use install.");
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
-                if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
-                    throw new InvalidOperationException("Flow rejected installation. The source remains tracked.");
-                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Receipt = MakeReceipt(normalized, manifest) });
+                var pending = ToPending(normalized,manifest,"install") with
+                {
+                    Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,"")
+                };
+                var staged = source with { PluginId=manifest.ID,Name=manifest.Name,Pending=pending };
+                Store.Put(staged);
+                string package = normalized;
                 normalized = "";
-                if (notify) RestartNotice("Installation ready", manifest.Name + " " + manifest.Version);
+                await CompleteInitialInstall(staged,manifest,package,notify);
             }
             return true;
         }
@@ -531,6 +543,7 @@ internal sealed partial class Manager
         if (string.Equals(manifest.ID, ownId, StringComparison.OrdinalIgnoreCase) && source.Repo != SelfRepo)
             throw new InvalidOperationException("The manager can only update itself from its official repository.");
         if (BuiltInIds.Contains(manifest.ID)) throw new InvalidOperationException("Built-in Flow Launcher plugins cannot be managed here.");
+        if(NativePendingFor(manifest.ID)!=null)throw new InvalidOperationException("This plugin has a pending native Store operation. Resolve it first.");
         if (source.PluginId != null && !string.Equals(source.PluginId, manifest.ID, StringComparison.Ordinal))
             throw new InvalidDataException("Package ID differs from the pinned plugin ID. No files were installed.");
         if (Store.Snapshot().Any(s => s.Repo != source.Repo && string.Equals(s.PluginId, manifest.ID, StringComparison.OrdinalIgnoreCase)))

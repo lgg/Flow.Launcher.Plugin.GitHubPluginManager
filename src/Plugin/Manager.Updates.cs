@@ -33,6 +33,7 @@ internal sealed partial class Manager
         {
             if (!await api.UpdatePluginAsync(existing,ToUserPlugin(manifest,staged.Repo,package),package))
                 throw new InvalidOperationException("Flow rejected the update.");
+            await VerifyStagedPackage(manifest,package);
         }
         catch (Exception ex)
         {
@@ -48,6 +49,56 @@ internal sealed partial class Manager
         }
         Store.Put(staged with { Pending = null, Receipt = ReplacementReceipt(staged.Pending!) });
         if (notify) RestartNotice("Update ready",manifest.Name + " " + manifest.Version);
+    }
+
+    private async Task CompleteInitialInstall(Source staged,Manifest manifest,string package,bool notify)
+    {
+        try
+        {
+            if (!api.InstallPlugin(ToUserPlugin(manifest,staged.Repo,package),package))
+                throw new InvalidOperationException("Flow rejected installation.");
+            await VerifyStagedPackage(manifest,package);
+        }
+        catch (Exception ex)
+        {
+            bool unchanged=false;
+            try{unchanged=!Modified(manifest.ID)&&Installed(manifest.ID)==null&&!PathPresent(Destination(manifest));}
+            catch(Exception checkError){api.LogWarn(nameof(Manager),"Cannot prove unchanged install state: "+checkError.GetType().Name);}
+            if (unchanged)
+            {
+                Store.Put(BeforeForwardUpdate(staged));
+                throw new InvalidOperationException("Flow rejected installation without leaving files. The original source was restored.",ex);
+            }
+            throw new InvalidOperationException("Installation may be partial. The saved package and journal are retained; restart and run ghpm resume "+staged.Repo+".",ex);
+        }
+        Store.Put(staged with { Pending=null,Receipt=ReplacementReceipt(staged.Pending!) });
+        if(notify) RestartNotice("Installation ready",manifest.Name+" "+manifest.Version);
+    }
+
+    private async Task ResumeInitialInstall(Source source,PluginMetadata? installed,string input)
+    {
+        var pending=source.Pending!;
+        string normalized=NewArchive();
+        try
+        {
+            var manifest=await Task.Run(()=>Packages.Normalize(input,normalized));
+            ValidateIdentity(source,manifest);
+            if(manifest.ID!=pending.PluginId||manifest.Version!=pending.Version)
+                throw new InvalidDataException("Pending installation package identity has changed.");
+            if(installed!=null)
+            {
+                EnsureUserPlugin(installed);
+                if(installed.Version!=pending.Version || !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)) ||
+                    !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase) && PathPresent(Destination(manifest)))
+                    throw new InvalidOperationException("The installed files differ from the pending package. Resolve the conflict before resuming.");
+                Store.Put(source with {Pending=null,Receipt=ReplacementReceipt(pending)});
+                api.ShowMsg("Recovery complete","Installed package verified.");
+                return;
+            }
+            EnsureDestinationAvailable(manifest);
+            await CompleteInitialInstall(source,manifest,input,true);
+        }
+        finally { DeleteTemporary(normalized); }
     }
 
     private async Task ResumeForwardUpdate(Source source,PluginMetadata? installed,string input)
@@ -66,6 +117,8 @@ internal sealed partial class Manager
                 if (installed.Version == pending.Version &&
                     await Task.Run(() => Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
                 {
+                    if(!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(manifest)))
+                        throw new InvalidOperationException("The staged target directory also exists. Resolve the conflicting installation.");
                     string originalDirectory = Path.Combine(pluginRoot,pending.Prior!.OriginalDirectory);
                     if (!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(originalDirectory,StringComparison.OrdinalIgnoreCase) &&
                         PathPresent(originalDirectory))
@@ -85,6 +138,7 @@ internal sealed partial class Manager
             EnsureDestinationAvailable(manifest);
             if (!api.InstallPlugin(ToUserPlugin(manifest,source.Repo,input),input))
                 throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
+            await VerifyStagedPackage(manifest,input);
             Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
             RestartNotice("Update recovered",manifest.Name + " " + manifest.Version);
         }
