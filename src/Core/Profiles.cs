@@ -8,7 +8,7 @@ namespace GitHubPluginManager.Core;
 public sealed record ProfilePlugin(string Key, string Name, string Source, string? Id = null,
     string? Repository = null, string? Version = null, string? Management = null,
     bool? Prerelease = null, string? AssetPattern = null, bool? Enabled = null,
-    string[]? ActionKeywords = null, ProfileSettings[]? Settings = null, bool? Install = null);
+    string[]? ActionKeywords = null, ProfileSettings[]? Settings = null, bool? Install = null, string? SettingsMode = null, string? SettingsVersion = null);
 public sealed record ProfileSettings(string Path,string Target,string Sha256);
 public sealed record PortableProfile(int SchemaVersion,string Name,ProfilePlugin[] Plugins,string[]? Extends = null);
 public sealed record LoadedProfile(PortableProfile Profile,IReadOnlyDictionary<string,byte[]> Files,string Revision);
@@ -135,7 +135,12 @@ public static class Profiles
             if (keywords.Length > 40 || keywords.Any(k => string.IsNullOrWhiteSpace(k) || k.Length > 80 || k.Any(char.IsWhiteSpace) || k.Any(char.IsControl)) ||
                 keywords.Distinct(StringComparer.OrdinalIgnoreCase).Count() != keywords.Length)
                 throw new InvalidDataException("Invalid or duplicate action keyword.");
+            if (entry.SettingsMode is not (null or "none" or "settings" or "custom") ||
+                entry.SettingsVersion != null && Versions.Parse(entry.SettingsVersion) == null)
+                throw new InvalidDataException("Invalid settings migration mode or version.");
             var files = entry.Settings ?? [];
+            if (entry.SettingsMode == "none" && files.Length != 0)
+                throw new InvalidDataException("Settings mode none cannot include files.");
             if (files.Length > 30 || files.Any(s=>s == null) || files.Select(s => s.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length)
                 throw new InvalidDataException("Duplicate or too many settings files.");
             foreach (var file in files)
@@ -226,6 +231,9 @@ public static class Profiles
             }
             ValidateSettingsBytes(data,setting.Sha256);
         }
+        foreach (var plugin in result.Plugins)
+            foreach (var setting in plugin.Settings ?? [])
+                SettingsAdapters.Validate(plugin,setting,files[setting.Path]);
         return new(result,files,revision);
     }
     public static async Task<LoadedProfile> LoadLocalAsync(string file,CancellationToken token)
@@ -297,6 +305,17 @@ public static class Profiles
     public static void Export(string destination,LoadedProfile bundle)
     {
         var data = Serialize(bundle.Profile);
+        long total = data.Length;
+        var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in bundle.Profile.Plugins)
+            foreach (var setting in entry.Settings ?? [])
+            {
+                if (!bundle.Files.TryGetValue(setting.Path,out var bytes)) throw new InvalidDataException("Missing settings member.");
+                ValidateSettingsBytes(bytes,setting.Sha256);
+                SettingsAdapters.Validate(entry,setting,bytes);
+                if (expected.Add(setting.Path)) total += bytes.Length;
+            }
+        if (total > MaxTotal || expected.Count != bundle.Files.Count) throw new InvalidDataException("Invalid or oversized export bundle.");
         if (!destination.EndsWith(".zip",StringComparison.OrdinalIgnoreCase) && bundle.Files.Count != 0)
             throw new InvalidOperationException("Use ZIP export for profiles containing settings.");
         string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";

@@ -82,6 +82,7 @@ public partial class ProfilesPanel : UserControl
     private void Apply_Click(object sender,RoutedEventArgs e)=>Run(async token=>
     {
         if(loaded==null) return;
+        PlanRows.CommitEdit(DataGridEditingUnit.Cell,true);PlanRows.CommitEdit(DataGridEditingUnit.Row,true);
         var selected=plan.Where(row=>row.Selected&&row.Step.Allowed).Select(row=>row.Step).ToArray();
         if(selected.Length==0) throw new InvalidOperationException("Select at least one permitted action.");
         if(api.ShowMsgBox("Apply "+selected.Length+" reviewed actions? Plugins execute code with your account permissions. Approve only a trusted profile. No automatic removals or downgrades.",
@@ -97,6 +98,26 @@ public partial class ProfilesPanel : UserControl
             Status.Text=results.Count(x=>x.Status=="Applied")+" applied · "+results.Count(x=>x.Status=="Failed")+" failed · "+results.Count(x=>x.Status=="Review")+" need review. Compare again after restarting.";
         });
         ApplyButton.IsEnabled=false;
+    });
+    private void Offline_Click(object sender,RoutedEventArgs e)=>Run(async token=>
+    {
+        if(loaded==null)throw new InvalidOperationException("Load and compare a profile first.");
+        PlanRows.CommitEdit(DataGridEditingUnit.Cell,true);PlanRows.CommitEdit(DataGridEditingUnit.Row,true);
+        var selected=plan.Where(x=>x.Selected&&x.Step.Action=="Review preferences").Select(x=>x.Step).ToArray();
+        var details=selected.SelectMany(x=>(x.Step.Plugin.Settings??[]).Select(s=>x.Step.Plugin.Name+" — "+s.Target)
+            .Concat(x.Step.Plugin.Enabled.HasValue?[x.Step.Plugin.Name+" — enabled state"]:Array.Empty<string>())).ToArray();
+        if(details.Length==0)throw new InvalidOperationException("Select installed preference rows. Install and restart first if needed.");
+        if(api.ShowMsgBox("Restore selected settings after Flow Launcher exits? Backups will be kept. Imported command shortcuts and local paths require review.\n\n"+string.Join("\n",details),
+            "Offline settings restore",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        await manager.RunChecked(async()=>{var request=await manager.StageOfflineRestore(loaded,selected,token);manager.LaunchOfflineRestore(request);});
+        Status.Text="Restore prepared. Exit Flow Launcher completely, then wait for the helper to report completion.";
+    });
+    private void ResumeOffline_Click(object sender,RoutedEventArgs e)=>Run(async _=>
+    {
+        var request=manager.LastOfflineRestore()??throw new InvalidOperationException("No staged offline restore.");
+        if(api.ShowMsgBox("Resume the last staged offline restore? Exit Flow Launcher completely when instructed.",
+            "Resume offline restore",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
+            await manager.RunChecked(()=>{manager.LaunchOfflineRestore(request);return Task.CompletedTask;});
     });
     private void Restart_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
@@ -122,16 +143,27 @@ public partial class ProfilesPanel : UserControl
             row.Settings.RemoveAll(x=>x.Target.Equals(setting.Target,StringComparison.OrdinalIgnoreCase));
             row.Settings.Add(setting);files[setting.Path]=bytes;
         }
-        row.Refresh();Status.Text="Settings selected. Review the files for device-specific paths and sensitive content.";
+        row.Mode="settings";row.Refresh();Status.Text="Settings selected. Review the files for device-specific paths and sensitive content.";
     });
+    private void CustomSettings_Click(object sender,RoutedEventArgs e)
+    {
+        if(ExportRows.SelectedItem is not ExportRow row||row.Settings.Count==0){Status.Text="Select settings files first.";return;}
+        try
+        {
+            var entry=row.Plugin with{SettingsMode="custom"};
+            foreach(var setting in row.Settings)SettingsAdapters.Validate(entry,setting,files[setting.Path]);
+            row.Mode="custom";row.Refresh();Status.Text="Custom adapter selected. Review paths, monitor assignments and commands.";
+        }
+        catch(Exception ex){Status.Text=ex.Message;}
+    }
     private void ClearSettings_Click(object sender,RoutedEventArgs e)
     {
-        if(ExportRows.SelectedItem is ExportRow row) {row.Settings.Clear();row.Refresh();}
+        if(ExportRows.SelectedItem is ExportRow row) {row.Settings.Clear();row.Mode="none";row.Refresh();}
     }
     private void Export_Click(object sender,RoutedEventArgs e)=>Run(async token=>
     {
         ExportRows.CommitEdit(DataGridEditingUnit.Cell,true); ExportRows.CommitEdit(DataGridEditingUnit.Row,true);
-        var selected=export.Where(x=>x.Selected).Select(x=>x.Plugin with { Settings=x.Settings.Count==0?null:x.Settings.ToArray() }).ToArray();
+        var selected=export.Where(x=>x.Selected).Select(x=>x.Plugin with { Settings=x.Settings.Count==0?null:x.Settings.ToArray(),SettingsMode=x.Settings.Count==0?null:x.Mode }).ToArray();
         if(selected.Length==0) throw new InvalidOperationException("Choose entries to export.");
         var contents=selected.SelectMany(x=>x.Settings??[]).ToDictionary(x=>x.Path,x=>files[x.Path],StringComparer.OrdinalIgnoreCase);
         var bundle=new LoadedProfile(new PortableProfile(1,ExportName.Text.Trim(),selected),contents,"local export");
@@ -177,7 +209,8 @@ public partial class ProfilesPanel : UserControl
         public string Name=>Plugin.Name;
         public string Source=>Plugin.Source;
         public List<ProfileSettings> Settings{get;}=[];
-        public string SettingsSummary=>Settings.Count==0?"None":string.Join(", ",Settings.Select(x=>x.Target));
+        public string Mode{get;set;}="none";
+        public string SettingsSummary=>Settings.Count==0?"None":Mode+" · "+string.Join(", ",Settings.Select(x=>x.Target));
         public event PropertyChangedEventHandler? PropertyChanged;
         internal void Refresh()=>PropertyChanged?.Invoke(this,new(nameof(SettingsSummary)));
     }

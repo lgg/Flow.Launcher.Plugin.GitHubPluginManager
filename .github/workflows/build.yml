@@ -51,6 +51,11 @@ jobs:
           if ($nodes.Count -ne 1 -or $nodes[0].InnerText.Trim() -cne $version) { throw 'Project/manifest version mismatch' }
           dotnet publish $project -c Release --no-build -o package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($rid in @('win-x64','win-arm64')) {
+            dotnet publish src/ProfileRestore/ProfileRestore.csproj -c Release -r $rid --self-contained true -p:PublishSingleFile=true -o "package/Restore/$rid"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path "package/Restore/$rid/GitHubPluginManager.ProfileRestore.exe")) { throw "Missing $rid restore helper" }
+          }
           foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll')) {
             if (-not (Test-Path -LiteralPath (Join-Path 'package' $entry) -PathType Leaf)) { throw "Missing $entry" }
           }

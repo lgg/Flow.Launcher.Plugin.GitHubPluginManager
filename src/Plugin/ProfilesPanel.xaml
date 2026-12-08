@@ -40,6 +40,8 @@
      </DataGrid>
      <WrapPanel Grid.Row="3" Margin="0,10,0,0">
       <Button x:Name="ApplyButton" Content="Apply selected" Click="Apply_Click" IsEnabled="False"/>
+      <Button Content="Restore settings offline…" Click="Offline_Click"/>
+      <Button Content="Resume offline restore" Click="ResumeOffline_Click"/>
       <Button Content="Restart Flow Launcher" Click="Restart_Click"/>
      </WrapPanel>
     </Grid>
@@ -62,6 +64,7 @@
      </DataGrid>
      <WrapPanel Grid.Row="3" Margin="0,10,0,0">
       <Button Content="Include settings files…" Click="SettingsFiles_Click"/>
+      <Button Content="Use custom adapter" Click="CustomSettings_Click"/>
       <Button Content="Clear selected settings" Click="ClearSettings_Click"/>
       <Button Content="Save profile…" Click="Export_Click"/>
      </WrapPanel>

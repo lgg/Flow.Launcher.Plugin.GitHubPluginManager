@@ -1,6 +1,8 @@
 using Flow.Launcher.Plugin;
 using GitHubPluginManager.Core;
 using System.IO;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Windows;
@@ -191,11 +193,23 @@ internal sealed partial class Manager
         return PreferenceStep(entry,installed);
     }
 
-    private static ProfileStep PreferenceStep(ProfilePlugin entry,PluginMetadata installed)
+    private ProfileStep PreferenceStep(ProfilePlugin entry,PluginMetadata installed)
     {
         bool keywords = entry.ActionKeywords != null &&
             !new HashSet<string>(installed.ActionKeywords ?? [],StringComparer.OrdinalIgnoreCase).SetEquals(entry.ActionKeywords);
-        if (keywords || entry.Enabled.HasValue && entry.Enabled.Value == installed.Disabled || entry.Settings is { Length: > 0 })
+        bool settingsChanged=false;
+        if(entry.Settings is {Length:>0})
+        {
+            var root=ProfileSettingsDirectory(installed.ID);
+            if(root==null)return new(entry,"Conflict","Plugin settings location unavailable or unsupported.",false);
+            foreach(var setting in entry.Settings)
+            {
+                var target=Profiles.SafeLocalPath(root,setting.Target);
+                if(!File.Exists(target)||new FileInfo(target).Length>Profiles.MaxFile||
+                    !Packages.Hash(target).Equals(setting.Sha256,StringComparison.OrdinalIgnoreCase))settingsChanged=true;
+            }
+        }
+        if (keywords || entry.Enabled.HasValue && entry.Enabled.Value == installed.Disabled || settingsChanged)
             return new(entry,"Review preferences","Installed "+installed.Version+" · review keyword, enabled state and selected settings changes.",true);
         return new(entry,"Skip","Already installed; no selected changes.",false);
     }
@@ -327,12 +341,72 @@ internal sealed partial class Manager
         }
         finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
     }
+    internal async Task<string> StageOfflineRestore(LoadedProfile bundle,IReadOnlyCollection<ProfileStep> approved,CancellationToken token)
+    {
+        string dataRoot=Path.GetFullPath(api.GetDataDirectory());
+        var directory=ProfileStatePath("offline/"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var files=new List<OfflineFile>();
+        var preferences=new List<OfflinePreference>();
+        long total=0;
+        foreach(var reviewed in approved)
+        {
+            token.ThrowIfCancellationRequested();
+            var entry=reviewed.Plugin;
+            if(entry.Id==null||entry.Id==ownId)continue;
+            var step=await PlanEntry(entry,token);
+            if(step.Action!="Review preferences"||reviewed.Action!="Review preferences")
+                continue; // Install/bind/update must finish before restoring settings.
+            var installed=Installed(entry.Id)??throw new InvalidOperationException("Plugin disappeared.");
+            if(entry.Enabled.HasValue&&entry.Enabled.Value==installed.Disabled)
+                preferences.Add(new(entry.Id,entry.Enabled.Value,installed.Disabled));
+            if(entry.Settings is not {Length:>0})continue;
+            if(entry.SettingsVersion!=null&&Versions.Parse(entry.SettingsVersion)?.Major!=Versions.Parse(installed.Version)?.Major)
+                throw new InvalidOperationException("Settings major version mismatch for "+entry.Name+". Review a compatible profile.");
+            string root=ProfileSettingsDirectory(entry.Id)??throw new InvalidOperationException("Settings directory unavailable.");
+            foreach(var setting in entry.Settings)
+            {
+                var target=Profiles.SafeLocalPath(root,setting.Target);
+                string? old=File.Exists(target)?Packages.Hash(target):null;
+                if(old?.Equals(setting.Sha256,StringComparison.OrdinalIgnoreCase)==true)continue;
+                if(File.Exists(target)&&new FileInfo(target).Length>Profiles.MaxFile)throw new InvalidDataException("Local settings file too large.");
+                if(!bundle.Files.TryGetValue(setting.Path,out var bytes))throw new InvalidDataException("Missing settings member.");
+                SettingsAdapters.Validate(entry,setting,bytes);
+                total+=bytes.Length;if(total>Profiles.MaxTotal)throw new InvalidDataException("Settings bundle too large.");
+                string payload="payload/"+files.Count+".json";
+                string staged=Profiles.SafeLocalPath(directory,payload);
+                Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                await File.WriteAllBytesAsync(staged,bytes,token);
+                files.Add(new(Path.GetFileName(root),setting.Target,payload,setting.Sha256,old));
+            }
+        }
+        if(files.Count+preferences.Count==0)throw new InvalidOperationException("No selected installed settings or enabled-state changes to restore.");
+        using var host=Process.GetCurrentProcess();
+        string request=Profiles.SafeLocalPath(directory,"request.json");
+        OfflineSettings.WriteJson(request,new OfflineRequest(1,dataRoot,host.Id,host.StartTime.ToUniversalTime().Ticks,files.ToArray(),preferences.ToArray()));
+        OfflineSettings.ReadRequest(request);
+        SaveProfileState("last-offline.json",request);
+        return request;
+    }
+    internal string? LastOfflineRestore()=>ReadProfileState<string>("last-offline.json");
+    internal void LaunchOfflineRestore(string request)
+    {
+        OfflineSettings.ReadRequest(request);
+        string arch=RuntimeInformation.ProcessArchitecture switch{Architecture.X64=>"win-x64",Architecture.Arm64=>"win-arm64",_=>throw new PlatformNotSupportedException("Offline restore helper supports x64 and Arm64.")};
+        string ownPath=Installed(ownId)?.PluginDirectory??throw new InvalidOperationException("Manager installation path unavailable.");
+        string helper=Profiles.SafeLocalPath(ownPath,"Restore/"+arch+"/GitHubPluginManager.ProfileRestore.exe");
+        if(!File.Exists(helper))throw new FileNotFoundException("Offline restore helper is missing from this build.");
+        var start=new ProcessStartInfo(helper){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(helper)!};
+        start.ArgumentList.Add(request);
+        using var child=Process.Start(start)??throw new InvalidOperationException("Unable to start offline restore helper.");
+    }
+
     private string? ApplyPreferences(ProfilePlugin entry)
     {
         var installed = Installed(entry.Id);
         if (installed == null || Modified(entry.Id)) return "Restart or install before restoring preferences.";
         var remaining = new List<string>();
-        if (entry.ActionKeywords != null)
+        if (entry.ActionKeywords != null && !installed.HideActionKeywordPanel)
         {
             var desired = new HashSet<string>(entry.ActionKeywords,StringComparer.OrdinalIgnoreCase);
             var current = new HashSet<string>(installed.ActionKeywords??[],StringComparer.OrdinalIgnoreCase);
@@ -348,8 +422,9 @@ internal sealed partial class Manager
                 api.SaveAppAllSettings();
             }
         }
-        // No public enable/disable API: do not mutate the host's internal settings model.
-        if (entry.Enabled.HasValue && entry.Enabled.Value==installed.Disabled) remaining.Add("Change enabled state in Flow Launcher settings.");
+        if (entry.ActionKeywords != null && installed.HideActionKeywordPanel)
+            remaining.Add("Keywords are owned by this plugin; use its settings adapter.");
+        if (entry.Enabled.HasValue && entry.Enabled.Value==installed.Disabled) remaining.Add("Enabled state requires offline restore.");
         if (entry.Settings is { Length: > 0 }) remaining.Add("Selected settings require offline restore review.");
         return remaining.Count==0 ? null : string.Join(" ",remaining);
     }
