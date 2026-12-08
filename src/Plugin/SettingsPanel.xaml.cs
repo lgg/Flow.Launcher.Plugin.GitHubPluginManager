@@ -17,7 +17,6 @@ public partial class SettingsPanel : UserControl
         this.manager = manager;
         this.api = api;
         InitializeComponent();
-        InventoryHost.Content = new InventoryPanel(manager,api);
         OpenWindowButton.Visibility = standalone ? Visibility.Collapsed : Visibility.Visible;
         Labels.IsChecked = manager.Store.ShowLabels;
         Watch.IsChecked = manager.Store.Watch;

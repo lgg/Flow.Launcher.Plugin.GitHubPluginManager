@@ -1,0 +1,44 @@
+<Window x:Class="Flow.Launcher.Plugin.GitHubPluginManager.ManagerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="GitHub Plugin Manager" Width="1080" Height="740" MinWidth="560" MinHeight="360"
+    WindowStartupLocation="CenterScreen" ResizeMode="CanResize" WindowStyle="SingleBorderWindow"
+    Background="{DynamicResource Color01B}" Foreground="{DynamicResource Color05B}"
+    FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style x:Key="NavigationTab" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource Color05B}"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="TabSurface" BorderThickness="1" BorderBrush="Transparent" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource ThemeHoverButton}"/></Trigger>
+                            <Trigger Property="IsChecked" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource Color13B}"/><Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource Color14B}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource Color05B}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="TabSurface" Property="Opacity" Value="0.5"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="20,14,20,16">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,14" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <RadioButton x:Name="InventoryTab" Content="Plugins" Style="{StaticResource NavigationTab}" GroupName="ManagerNav" IsChecked="True" Checked="Navigate" Margin="0,0,4,0"/>
+                <RadioButton x:Name="SettingsTab" Content="Settings" Style="{StaticResource NavigationTab}" GroupName="ManagerNav" Checked="Navigate"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="GitHub Plugin Manager" FontSize="23" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="Your plugins and GitHub release sources" Foreground="{DynamicResource Color04B}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+            </StackPanel>
+        </DockPanel>
+        <ContentControl Grid.Row="1" x:Name="InventoryHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+        <ScrollViewer Grid.Row="1" x:Name="SettingsHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+    </Grid>
+</Window>

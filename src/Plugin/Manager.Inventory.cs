@@ -8,7 +8,7 @@ using System.Windows;
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
 internal sealed record InventoryRow(string Id, string Name, string Version, string? Repo, Source? Source,
-    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null)
+    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null, string? ReleaseSummary = null)
 {
     public string Repository => Repo ?? "No GitHub source";
     public string Kind => !UserPlugin ? "Built-in / external" : Identity == null ? "Not checked" :
@@ -237,19 +237,19 @@ internal sealed partial class Manager
         _ = OnUi(() =>
         {
             if (Volatile.Read(ref stopped) != 0) return;
-            if (managerWindow != null) { if (managerWindow.WindowState == WindowState.Minimized) managerWindow.WindowState = WindowState.Normal; managerWindow.Activate(); return; }
-            var panel = new SettingsPanel(this,api,true);
-            var window = new Window
+            if (managerWindow != null)
             {
-                Title = "GitHub Plugin Manager", Width = 900, Height = 760, MinWidth = 500, MinHeight = 420,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                Content = new System.Windows.Controls.ScrollViewer { Content = panel, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto }
-            };
-            window.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty,"Color01B");
-            window.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty,"Color05B");
+                if (managerWindow.WindowState == WindowState.Minimized) managerWindow.WindowState = WindowState.Normal;
+                if (managerWindow.WindowState == WindowState.Normal) WindowPlacement.EnsureVisible(managerWindow);
+                managerWindow.Activate();
+                return;
+            }
+            var window = new ManagerWindow(this,api);
+            var monitor = WindowPlacement.CursorMonitor();
             window.Closed += (_,_) => managerWindow = null;
             managerWindow = window;
             window.Show();
+            WindowPlacement.Center(window,monitor);
             window.Activate();
         });
     }

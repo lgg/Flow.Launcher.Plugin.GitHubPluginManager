@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- Redesign the manager as a resizable list/details workspace with separate settings, contextual actions and visible release statuses.
+- Center and constrain the native window to the cursor monitor work area, including negative monitor coordinates and mixed DPI.
+- Visually separate native tracked and managed descriptions using square brackets.
+
 ## 1.3.0
 
 - Add visual plugin inventory, source and release actions in settings and a standalone manager window.

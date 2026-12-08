@@ -275,8 +275,9 @@ try
     Check(Inventory.Candidate("https://example.com/","https://github.com/owner/repo") == null,"do not override explicit non-GitHub website");
     Check(Inventory.Candidate(null,"https://github.com/owner/repo") == "owner/repo","catalog fallback when website absent");
     Check(Inventory.Candidate("https://github.com/owner/repo/releases") == null,"not a repository root");
-    Check(Inventory.Annotate("Description",false) == "Description\nTracked by GitHub Plugin Manager","tracked annotation");
-    Check(Inventory.Annotate("Description",true) == "Description\nManaged by GitHub Plugin Manager","managed annotation");
+    Check(Inventory.Annotate("Description",false) == "Description\n[Tracked by GitHub Plugin Manager]","tracked annotation");
+    Check(Inventory.Annotate("Description",true) == "Description\n[Managed by GitHub Plugin Manager]","managed annotation");
+    Check(Inventory.Annotate(null,false) == "[Tracked by GitHub Plugin Manager]","empty description annotation");
     store.SetLabels(false);
     Check(!new StateStore(storePath).ShowLabels,"label preference persists");
     int repoRequests = 0;

@@ -12,11 +12,21 @@ public partial class InventoryPanel : UserControl
     private readonly IPublicAPI api;
     private List<InventoryRow> entries = [];
     private readonly Dictionary<string,string> releaseStatuses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,Selection?> releases = new(StringComparer.OrdinalIgnoreCase);
     private Selection? selectedRelease;
     private InventoryRow? selected;
     private CancellationTokenSource? active;
     private bool ready;
     private bool busy;
+    internal event Action<bool>? BusyChanged;
+
+    internal void RefreshAfterSettings()
+    {
+        if (busy) return;
+        releases.Clear();
+        releaseStatuses.Clear();
+        ReloadLocal();
+    }
 
     internal InventoryPanel(Manager manager,IPublicAPI api)
     {
@@ -26,18 +36,21 @@ public partial class InventoryPanel : UserControl
         ready = true;
         Loaded += async (_,_) => await Work(async token =>
         {
+            ReloadLocal();
             await manager.RefreshLabelsSafe();
+            token.ThrowIfCancellationRequested();
             ReloadLocal();
             await Scan(false,token);
         });
         Unloaded += (_,_) => active?.Cancel();
-        RefreshActions();
+        ShowSelection();
     }
 
     private async Task Work(Func<CancellationToken,Task> action)
     {
         if (busy) return;
         busy = true;
+        BusyChanged?.Invoke(true);
         using var cts = new CancellationTokenSource();
         active = cts;
         RefreshActions();
@@ -45,7 +58,7 @@ public partial class InventoryPanel : UserControl
         try { await action(cts.Token); OperationStatus.Text = "Ready"; }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { OperationStatus.Text = "Cancelled"; }
         catch (Exception ex) { OperationStatus.Text = ex.Message; }
-        finally { active = null; busy = false; RefreshActions(); }
+        finally { active = null; busy = false; RefreshActions(); BusyChanged?.Invoke(false); }
     }
 
     private void ReloadLocal()
@@ -53,7 +66,7 @@ public partial class InventoryPanel : UserControl
         var old = entries.Where(x => x.Repo != null && x.Identity != null)
             .GroupBy(x => x.Repo!).ToDictionary(g => g.Key,g => g.First(),StringComparer.OrdinalIgnoreCase);
         entries = manager.LocalInventory().Select(row => row.Repo != null && old.TryGetValue(row.Repo,out var prev) ?
-            row with { Identity = prev.Identity } : row).ToList();
+            row with { Identity = prev.Identity, Error = prev.Error } : row).ToList();
         foreach (var source in manager.Store.Snapshot().Where(s => !entries.Any(r => r.Source?.Repo == s.Repo)))
             entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,"Not installed",
                 source.Repo,source,true,source.Pending != null ? "Recovery pending" : "Tracked source"));
@@ -62,6 +75,7 @@ public partial class InventoryPanel : UserControl
 
     private async Task Scan(bool refresh,CancellationToken token)
     {
+        if (refresh) { releases.Clear(); releaseStatuses.Clear(); ApplyFilter(); }
         entries = await manager.Discover(refresh,token);
         foreach (var source in manager.Store.Snapshot().Where(s => !entries.Any(r => r.Source?.Repo == s.Repo)))
             entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,"Not installed",source.Repo,source,true,
@@ -72,33 +86,58 @@ public partial class InventoryPanel : UserControl
     private void ApplyFilter()
     {
         if (!ready) return;
-        var key = selected?.Repo ?? selected?.Id;
+        (string Id,string? Repo)? key = selected == null ? null : (selected.Id, selected.Repo);
         string search = Search.Text.Trim();
         var rows = entries.Where(r =>
             (ManagedFilter.IsChecked != true || r.Source != null) &&
             (ForkFilter.IsChecked != true || r.Identity?.Fork == true) &&
+            (UpdatesFilter.IsChecked != true || r.Repo != null && releaseStatuses.TryGetValue(r.Repo,out var releaseStatus) && releaseStatus.StartsWith("Update available",StringComparison.Ordinal)) &&
             (UntrackedFilter.IsChecked != true || r.UserPlugin && r.Source?.PluginId == null && r.Id.Length > 0) &&
             (search.Length == 0 || r.Name.Contains(search,StringComparison.OrdinalIgnoreCase) ||
                 r.Repository.Contains(search,StringComparison.OrdinalIgnoreCase)))
-            .OrderBy(r => r.Name,StringComparer.OrdinalIgnoreCase).ToList();
+            .OrderBy(r => r.Name,StringComparer.OrdinalIgnoreCase)
+            .Select(r => r with { ReleaseSummary = r.Repo != null && releaseStatuses.TryGetValue(r.Repo,out var status) ? status : null }).ToList();
         Rows.ItemsSource = rows;
-        Rows.SelectedItem = rows.FirstOrDefault(r => (r.Repo ?? r.Id) == key) ?? rows.FirstOrDefault();
+        Rows.SelectedItem = rows.FirstOrDefault(r => key.HasValue && (r.Id,r.Repo) == key.Value) ?? rows.FirstOrDefault();
+        ShowSelection();
+        ResultCount.Text = $"{rows.Count} shown";
+        EmptyList.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Summary.Text = $"{entries.Count(r => r.Version != "Not installed")} installed · {manager.Store.Snapshot().Count} tracked sources · " +
             $"{entries.Count(r => r.Status == "Managed")} verified managed · {entries.Count(r => r.Identity?.Fork == true)} detected forks";
+    }
+
+    private void Body_SizeChanged(object sender,SizeChangedEventArgs e)
+    {
+        if (!ready) return;
+        bool narrow = e.NewSize.Width < 680 && e.NewSize.Height >= 380;
+        ListColumn.Width = narrow ? new GridLength(1,GridUnitType.Star) : new GridLength(5,GridUnitType.Star);
+        DetailColumn.Width = narrow ? new GridLength(0) : new GridLength(6,GridUnitType.Star);
+        ListRow.Height = narrow ? new GridLength(2,GridUnitType.Star) : new GridLength(1,GridUnitType.Star);
+        DetailRow.Height = narrow ? new GridLength(3,GridUnitType.Star) : new GridLength(0);
+        Grid.SetRow(DetailPane,narrow ? 1 : 0);
+        Grid.SetColumn(DetailPane,narrow ? 0 : 1);
+        DetailPane.Margin = narrow ? new Thickness(0,10,0,0) : new Thickness(12,0,0,0);
     }
 
     private void Filter_Changed(object sender,RoutedEventArgs e) => ApplyFilter();
     private void Search_Changed(object sender,TextChangedEventArgs e) => ApplyFilter();
     private void Asset_Changed(object sender,SelectionChangedEventArgs e) { if (ready) RefreshActions(); }
 
-    private void Selection_Changed(object sender,SelectionChangedEventArgs e)
+    private void Selection_Changed(object sender,SelectionChangedEventArgs e) => ShowSelection();
+
+    private void ShowSelection()
     {
         if (!ready) return;
         selected = Rows.SelectedItem as InventoryRow;
-        selectedRelease = null;
-        Assets.ItemsSource = null;
-        Details.Text = selected == null ? "Select a plugin." :
-            selected.Name + " · " + selected.Status + "\n" + selected.Repository + "\n" + selected.Detail;
+        selectedRelease = selected?.Repo is { } sourceRepo && releases.TryGetValue(sourceRepo,out var cached) ? cached : null;
+        Assets.ItemsSource = selectedRelease?.Assets;
+        Assets.SelectedIndex = selectedRelease?.Assets.Count == 1 ? 0 : -1;
+        DetailName.Text = selected?.Name ?? "Select a plugin";
+        DetailState.Text = selected == null ? "" : selected.Status + "  ·  " + selected.Version;
+        DetailRepo.Text = selected?.Repository ?? "";
+        Details.Text = selected?.Detail ?? "Choose a plugin from the list to view its source and available actions.";
+        DetailContent.Visibility = selected == null ? Visibility.Collapsed : Visibility.Visible;
+        Advanced.IsExpanded = selected?.Source?.Pending != null;
         Prerelease.IsChecked = selected?.Source?.Prerelease == true;
         AssetPattern.Text = selected?.Source?.AssetPattern ?? "";
         ReleaseStatus.Text = selected?.Repo is { } repo && releaseStatuses.TryGetValue(repo,out var status) ?
@@ -112,6 +151,15 @@ public partial class InventoryPanel : UserControl
         bool source = selected?.Repo != null && selected.UserPlugin;
         bool pending = selected?.Source?.Pending != null;
         bool asset = selectedRelease != null && Assets.SelectedItem is Asset;
+        GlobalActions.IsEnabled = !busy;
+        AddAction.IsEnabled = !busy;
+        BusyIndicator.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        Assets.IsEnabled = !busy && selectedRelease is { Assets.Count: > 0 };
+        ReleaseSection.Visibility = source && !pending ? Visibility.Visible : Visibility.Collapsed;
+        Advanced.Visibility = selected?.Source != null ? Visibility.Visible : Visibility.Collapsed;
+        RecoverySection.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+        ImportButton.Visibility = selected?.Source?.PluginId == null && selected?.Id.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        InstallButton.Visibility = selected?.Source != null ? Visibility.Visible : Visibility.Collapsed;
         CheckButton.IsEnabled = !busy && source && !pending;
         ImportButton.IsEnabled = !busy && asset && selected?.CanImport == true;
         InstallButton.IsEnabled = !busy && asset && selected?.Source != null && !pending;
@@ -122,6 +170,7 @@ public partial class InventoryPanel : UserControl
         RecoverButton.IsEnabled = !busy && pending && selected?.Version == "Not installed";
         RemoveButton.IsEnabled = !busy && selected?.Source != null && !pending && selected.Repo != Manager.SelfRepo;
         RepoButton.IsEnabled = !busy && selected?.Repo != null;
+        RepoButton.Visibility = selected?.Repo != null ? Visibility.Visible : Visibility.Collapsed;
         ChannelButton.IsEnabled = FilterButton.IsEnabled = Prerelease.IsEnabled = AssetPattern.IsEnabled = !busy && selected?.Source != null && !pending;
         CancelButton.IsEnabled = !busy && pending && selected?.Version != "Not installed";
     }
@@ -130,14 +179,20 @@ public partial class InventoryPanel : UserControl
     {
         var row = selected;
         if (row?.Repo == null) return;
-        var release = await manager.Latest(row.Source ?? new Source(row.Repo),true,token);
-        if (!ReferenceEquals(row,selected)) return;
-        selectedRelease = release;
-        Assets.ItemsSource = release?.Assets;
-        Assets.SelectedIndex = release?.Assets.Count == 1 ? 0 : -1;
-        string status = DescribeRelease(row,release);
-        releaseStatuses[row.Repo] = status;
-        ReleaseStatus.Text = status;
+        releases.Remove(row.Repo);
+        releaseStatuses.Remove(row.Repo);
+        selectedRelease = null;
+        Assets.ItemsSource = null;
+        ReleaseStatus.Text = "Checking GitHub…";
+        try
+        {
+            var release = await manager.Latest(row.Source ?? new Source(row.Repo),true,token);
+            releases[row.Repo] = release;
+            releaseStatuses[row.Repo] = DescribeRelease(row,release);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) { releaseStatuses[row.Repo] = "Check failed: " + ex.Message; throw; }
+        finally { ApplyFilter(); }
     }
 
     private static string DescribeRelease(InventoryRow row,Selection? release)
@@ -145,7 +200,7 @@ public partial class InventoryPanel : UserControl
         if (release == null) return "No compatible release ZIP";
         var current = Versions.Parse(row.Version);
         var target = Versions.Parse(release.Release.Tag,true);
-        string state = current == null || target == null ? "Inspect package" :
+        string state = row.Version == "Not installed" ? "Ready to install" : current == null || target == null ? "Inspect package" :
             target > current ? "Update available" : "No newer release tag";
         return $"{state} · {release.Release.Tag} · {release.Assets.Count} ZIP(s)";
     }
@@ -153,6 +208,8 @@ public partial class InventoryPanel : UserControl
     private async Task Mutate(Func<Task> action)
     {
         await manager.Run(action);
+        releases.Clear();
+        releaseStatuses.Clear();
         ReloadLocal();
     }
     private async void Scan_Click(object sender,RoutedEventArgs e) => await Work(token => Scan(true,token));
@@ -162,12 +219,16 @@ public partial class InventoryPanel : UserControl
         foreach (var row in entries.Where(r => r.Source != null && r.Repo != null).GroupBy(r => r.Repo).Select(g => g.First()))
         {
             token.ThrowIfCancellationRequested();
-            try { releaseStatuses[row.Repo!] = DescribeRelease(row,await manager.Latest(row.Source!,true,token)); }
+            try
+            {
+                var release = await manager.Latest(row.Source!,true,token);
+                releases[row.Repo!] = release;
+                releaseStatuses[row.Repo!] = DescribeRelease(row,release);
+            }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception ex) { releaseStatuses[row.Repo!] = ex.Message; }
+            catch (Exception ex) { releases.Remove(row.Repo!); releaseStatuses[row.Repo!] = "Check failed: " + ex.Message; }
         }
-        if (selected?.Repo is { } repo && releaseStatuses.TryGetValue(repo,out var value)) ReleaseStatus.Text = value;
-        Details.Text = string.Join("\n",releaseStatuses.Select(x => x.Key + ": " + x.Value));
+        ApplyFilter();
     });
     private async void Add_Click(object sender,RoutedEventArgs e) => await Work(async _ =>
     {

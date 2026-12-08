@@ -28,8 +28,8 @@ public static class Inventory
         return Candidate(catalog);
     }
 
-    public const string TrackedLabel = "Tracked by GitHub Plugin Manager";
-    public const string ManagedLabel = "Managed by GitHub Plugin Manager";
+    public const string TrackedLabel = "[Tracked by GitHub Plugin Manager]";
+    public const string ManagedLabel = "[Managed by GitHub Plugin Manager]";
     public static string Annotate(string? original, bool managed) =>
         string.IsNullOrEmpty(original) ? (managed ? ManagedLabel : TrackedLabel) :
         original + "\n" + (managed ? ManagedLabel : TrackedLabel);

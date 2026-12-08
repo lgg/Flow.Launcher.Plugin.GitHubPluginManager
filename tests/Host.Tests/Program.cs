@@ -208,6 +208,21 @@ try
     {
         try
         {
+            var area = new Int32Rect(-1920,-1080,1920,1040);
+            var fitted = WindowPlacement.Fit(new Int32Rect(100,-3000,2400,1600),area,true);
+            Check(fitted.X >= area.X && fitted.Y >= area.Y && fitted.X+fitted.Width <= area.X+area.Width &&
+                fitted.Y+fitted.Height <= area.Y+area.Height,"oversized window centered within negative monitor work area");
+            var good = new Int32Rect(-1700,-900,800,600);
+            Check(WindowPlacement.Fit(good,area,false).Equals(good),"preserve existing visible window position");
+            var clamped = WindowPlacement.Fit(new Int32Rect(-2500,-1500,800,600),area,false);
+            Check(clamped.X >= area.X && clamped.Y >= area.Y,"recover off-screen caption");
+            var inventory = new InventoryPanel(manager,api);
+            Check(inventory.FindName("Rows") != null && inventory.FindName("Advanced") != null &&
+                inventory.FindName("UpdatesFilter") != null,"compiled inventory contains list, updates and advanced controls");
+            var window = new ManagerWindow(manager,api);
+            Check(window.WindowStyle == WindowStyle.SingleBorderWindow && window.ResizeMode == ResizeMode.CanResize,
+                "manager uses native resizable caption");
+            window.Close();
             var panel = new SettingsPanel(manager,api);
             var password = (System.Windows.Controls.PasswordBox)panel.FindName("TokenInput");
             var status = (System.Windows.Controls.TextBlock)panel.FindName("AuthStatus");
