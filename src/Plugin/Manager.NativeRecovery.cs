@@ -46,7 +46,7 @@ internal sealed partial class Manager
             {
                 if(NativePendingFor(Path.GetFileNameWithoutExtension(path)[7..]) is { } operation)operations.Add(operation);
             }
-            catch(Exception ex) when(tolerateInvalid && ex is IOException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or UnauthorizedAccessException)
+            catch(Exception ex) when(tolerateInvalid && ex is (IOException or InvalidDataException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or UnauthorizedAccessException))
             {
                 api.LogWarn(nameof(Manager),"Cannot reconcile native journal "+Path.GetFileName(path)+": "+ex.Message);
             }

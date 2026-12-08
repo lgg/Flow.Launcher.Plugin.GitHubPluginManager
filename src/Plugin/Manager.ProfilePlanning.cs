@@ -31,10 +31,11 @@ internal sealed partial class Manager
         return result;
     }
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Repo,Asset Asset),(DateTimeOffset At,Manifest Manifest)> profileManifests=new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Repo,Asset Asset,long CredentialGeneration),(DateTimeOffset At,Manifest Manifest)> profileManifests=new();
     private async Task<Manifest> InspectProfilePackage(Source source,Selection selection,ProfilePlugin entry,CancellationToken token)
     {
-        var asset=selection.Assets.Single();var key=(source.Repo,asset);
+        var asset=selection.Assets.Single();var generation=GitHub.CredentialGeneration;
+        var key=(source.Repo,asset,generation);
         Manifest manifest;
         if(profileManifests.TryGetValue(key,out var cached)&&DateTimeOffset.UtcNow-cached.At<TimeSpan.FromMinutes(5))
             manifest=cached.Manifest;
@@ -46,11 +47,13 @@ internal sealed partial class Manager
                 await GitHub.DownloadAsync(source.Repo,asset,raw,token);
                 manifest=await Task.Run(()=>Packages.Normalize(raw,normalized),token);
                 token.ThrowIfCancellationRequested();
+                if(GitHub.CredentialGeneration!=generation)throw new InvalidOperationException("GitHub authorization changed; compare the profile again.");
                 if(profileManifests.Count>200)profileManifests.Clear();
                 profileManifests[key]=(DateTimeOffset.UtcNow,manifest);
             }
             finally{DeleteTemporary(raw);DeleteTemporary(normalized);}
         }
+        if(GitHub.CredentialGeneration!=generation)throw new InvalidOperationException("GitHub authorization changed; compare the profile again.");
         ValidateIdentity(source,manifest);
         if(manifest.ID!=entry.Id)throw new InvalidDataException("Profile ID does not match the selected release manifest.");
         var pin=entry.Version is null or "latest"?null:Versions.Parse(entry.Version,true);
@@ -205,7 +208,13 @@ internal sealed partial class Manager
     {
         var matches = (api.GetPluginManifest() ?? []).Where(x=>string.Equals(x.ID,id,StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count != 1 || matches[0].ID != id) throw new InvalidOperationException("No unique exact native Store catalog ID.");
-        return matches[0];
+        var item=matches[0];
+        // The host may update its catalog objects in place; compare a detached snapshot of reviewed fields.
+        return new UserPlugin
+        {
+            ID=item.ID,Name=item.Name,Version=item.Version,UrlDownload=item.UrlDownload,
+            Website=item.Website,UrlSourceCode=item.UrlSourceCode,Author=item.Author,Description=item.Description
+        };
     }
     private Task<Selection?> ProfileRelease(Source source,ProfilePlugin entry,CancellationToken token) =>
         Latest(source,false,token);

@@ -100,7 +100,7 @@ internal sealed partial class Manager
 
     private async Task<bool> LoadedMatchesPackage(PluginMetadata installed,Manifest manifest,string archive,string? originalDirectory)
     {
-        if(installed.Version!=manifest.Version)return false;
+        if(installed.Version!=manifest.Version||!string.Equals(installed.ID,manifest.ID,StringComparison.Ordinal))return false;
         EnsureUserPlugin(installed);
         if(!await Task.Run(()=>Packages.MatchesDirectory(archive,installed.PluginDirectory,allowDiagnosticLogs:true)))return false;
         EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);

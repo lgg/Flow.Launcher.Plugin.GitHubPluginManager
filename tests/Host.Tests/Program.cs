@@ -255,6 +255,11 @@ try
     var stagedInstall=manager.Require(repo);
     manager.Store.Put(stagedInstall with {Pending=stagedInstall.Pending! with {AwaitingRestart=false}});
     flow.Restart();
+    var damagedPayload=Path.Combine(manager.Installed(id)!.PluginDirectory,"Fixture.dll");
+    File.AppendAllText(damagedPayload,"interrupted payload");
+    await manager.ReconcileAfterStartup();
+    Check(manager.Require(repo).Pending!=null&&!flow.Modified.Contains(id),"startup does not finalize or mutate an invalid loaded install");
+    File.WriteAllText(damagedPayload,"fixture 1.0.0 "+repo);
     await manager.ReconcileAfterStartup();
     Check(manager.Installed(id)?.Version == "1.0.0"&&manager.Require(repo).Pending==null,"initial install finalizes after restart even without saved restart flag");
     await manager.RefreshLabelsSafe();
@@ -577,6 +582,13 @@ try
     var portableBundle=new LoadedProfile(portableProfile,new Dictionary<string,byte[]>(),"fixture");
     var steps=await manager.PlanProfile(portableProfile,default);
     Check(steps.Any(s=>s.Action=="Install from Store")&&steps.Any(s=>s.Action=="Install from GitHub")&&steps.Any(s=>s.Action=="Track"),"profile plans native GitHub and track-only actions");
+    var catalogEntry=flow.Catalog.Single(x=>x.ID==nativeId);
+    string reviewedUrl=catalogEntry.UrlDownload;
+    catalogEntry.UrlDownload=reviewedUrl+"?changed=1";
+    var changedCatalog=await manager.ApplyProfile(portableBundle,steps.Where(s=>s.Plugin.Id==nativeId).ToArray(),_=>{},default);
+    Check(changedCatalog.Single().Status=="Review"&&!flow.Modified.Contains(nativeId),"in-place catalog URL change requires a new profile preview");
+    catalogEntry.UrlDownload=reviewedUrl;
+    steps=await manager.PlanProfile(portableProfile,default);
     var outcomes=await manager.ApplyProfile(portableBundle,steps.Where(s=>s.Allowed).ToArray(),_=>{},default);
     Check(!outcomes.Any(x=>x.Status=="Failed")&&flow.Modified.Contains(nativeId)&&flow.Modified.Contains(githubId),"mixed profile stages installations");
     Check(manager.Store.Snapshot().All(s=>s.PluginId!=nativeId)&&manager.Require("owner/profileplugin").PluginId==githubId,"native Store does not create GitHub binding");
