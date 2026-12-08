@@ -166,7 +166,10 @@ public static class Profiles
         // Only JSON configuration, not arbitrary binaries or scripts, and never manager state.
         var parts = target.Split('/');
         if (parts.Length > 3 || !target.EndsWith(".json",StringComparison.OrdinalIgnoreCase) ||
-            parts.Any(s => new[]{"token","credential","secret","password","cache","history","clipboard","archive","backup","journal","sources.json","profiles.json"}.Any(k => s.Contains(k,StringComparison.OrdinalIgnoreCase))))
+            parts.Any(s => new[]{"token","credential","secret","password","cache","history","clipboard","archive","backup","journal","sources.json","profiles.json"}.Any(k => s.Contains(k,StringComparison.OrdinalIgnoreCase)) ||
+                s.Equals("logs",StringComparison.OrdinalIgnoreCase) || s.Equals("log",StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("logs.json",StringComparison.OrdinalIgnoreCase) || s.Equals("log.json",StringComparison.OrdinalIgnoreCase) ||
+                s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Unsafe or nonportable settings target.");
     }
     public static void ValidateSettingsBytes(byte[] data,string sha)

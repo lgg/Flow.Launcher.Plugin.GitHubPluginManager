@@ -34,7 +34,7 @@ public static class SettingsAdapters
                 if(root.TryGetProperty(name,out var value))
                 {
                     recognized=true;
-                    if(!value.TryGetDouble(out var number)||number<1||number>99) throw new InvalidDataException("Invalid Window Manager percentage.");
+                    if(value.ValueKind!=JsonValueKind.Number||!value.TryGetDouble(out var number)||!double.IsFinite(number)||number<1||number>99) throw new InvalidDataException("Invalid Window Manager percentage.");
                 }
             if(!recognized) throw new InvalidDataException("Unknown Window Manager settings schema; use explicit settings mode after review.");
         }

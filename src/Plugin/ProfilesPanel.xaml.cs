@@ -40,7 +40,7 @@ public partial class ProfilesPanel : UserControl
     {
         if(active!=null) return;
         Views.SelectedIndex=view=="export"?1:view=="saved"?2:0;
-        if(view=="export") Run(ReadExport);
+        if(view=="export"&&active==null) Run(ReadExport);
         if(view=="resume") Run(Resume);
         if(view=="check" && loadedLocation!=null){Location.Text=loadedLocation;Run(Load);}
         else if(view=="check"&&loaded!=null)Run(Compare);
@@ -194,6 +194,7 @@ public partial class ProfilesPanel : UserControl
     private void ExportRefresh_Click(object sender,RoutedEventArgs e)=>Run(ReadExport);
     private async Task ReadExport(CancellationToken token)
     {
+        CommitExportSelection();
         var profile=await manager.ExportProfileAsync(token);
         var previous=export.ToDictionary(row=>row.Plugin.Key,StringComparer.OrdinalIgnoreCase);
         exportScanned=false;
@@ -209,7 +210,9 @@ public partial class ProfilesPanel : UserControl
         {
             token.ThrowIfCancellationRequested();
             Status.Text=$"Scanning settings {++index}/{export.Count} · {row.Name}";
-            row.SetScan(await manager.DiscoverProfileSettings(row.Plugin,token));
+            try { row.SetScan(await manager.DiscoverProfileSettings(row.Plugin,token)); }
+            catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+            catch(Exception){row.SetScan(new SettingsScan(null,[],"Settings discovery failed for this plugin."));}
             if(previous.TryGetValue(row.Plugin.Key,out var old))
             {
                 var oldFiles=old.Settings.ToArray();

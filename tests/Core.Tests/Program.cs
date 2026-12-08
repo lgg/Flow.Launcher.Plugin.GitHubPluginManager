@@ -188,6 +188,13 @@ try
         catch(OperationCanceledException){cancelledObserved=true;}
         Check(cancelledObserved,"settings scan cancellation");
     }
+    var mismatchedSettings=PathFor("mismatched-adapter");
+    Directory.CreateDirectory(mismatchedSettings);
+    File.WriteAllText(Path.Combine(mismatchedSettings,"Settings.json"),"{\"SizeInterval\":\"unknown\"}");
+    File.WriteAllText(Path.Combine(mismatchedSettings,"log.json"),"[]");
+    var mismatchScan=await SettingsDiscovery.ScanAsync(mismatchedSettings,settingsProfile.Plugins[0],default);
+    Check(mismatchScan.Available==1&&mismatchScan.Blocked==1&&!mismatchScan.Files.Single(f=>f.Allowed).CustomAdapter,
+        "unrecognized adapter schema remains generic and log files are excluded");
     var manySettings=PathFor("many-settings");
     Directory.CreateDirectory(manySettings);
     for(int i=0;i<35;i++)File.WriteAllText(Path.Combine(manySettings,$"Config{i}.json"),"{}");

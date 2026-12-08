@@ -142,7 +142,20 @@ internal sealed partial class Manager
             if(relative.Contains("GitHubPluginManager",StringComparison.OrdinalIgnoreCase)||
                 string.Equals(directory,Path.GetDirectoryName(profileRoot),StringComparison.OrdinalIgnoreCase))
                 return (null,"Manager-owned settings directory is excluded.",true);
-            return (Profiles.SafeLocalPath(root,relative),null,false);
+            var safe=Profiles.SafeLocalPath(root,relative);
+            // Never export/restore a folder shared by different plugin identities.
+            foreach(var other in UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata)))
+            {
+                if(string.Equals(other.ID,plugin.ID,StringComparison.OrdinalIgnoreCase)||
+                    string.IsNullOrWhiteSpace(other.PluginSettingsDirectoryPath)||
+                    !Path.IsPathFullyQualified(other.PluginSettingsDirectoryPath))continue;
+                string otherPath;
+                try{otherPath=Path.TrimEndingDirectorySeparator(Path.GetFullPath(other.PluginSettingsDirectoryPath));}
+                catch(ArgumentException){continue;}
+                if(string.Equals(otherPath,safe,StringComparison.OrdinalIgnoreCase))
+                    return (null,"Multiple plugin IDs share this settings directory.",true);
+            }
+            return (safe,null,false);
         }
         catch(InvalidDataException ex){return (null,ex.Message,true);}
         catch(InvalidOperationException ex){return (null,ex.Message,true);}

@@ -37,7 +37,7 @@ public static class SettingsDiscovery
         try
         {
             token.ThrowIfCancellationRequested();
-            root=Path.GetFullPath(root);
+            root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             string parent=Path.GetDirectoryName(root)??throw new InvalidDataException("A drive root is not a plugin settings directory.");
             Profiles.SafeLocalPath(parent,Path.GetFileName(root));
             FileAttributes attrs;
@@ -73,6 +73,7 @@ public static class SettingsDiscovery
                             continue;
                         }
                         Profiles.ValidateSettingsTarget(relative);
+                        Profiles.Relative("settings/"+plugin.Id+"/"+relative);
                         string safe=Profiles.SafeLocalPath(root,relative);
                         long size=new FileInfo(safe).Length;
                         if(size>Profiles.MaxFile){results.Add(new(relative,size,null,false,"File exceeds the 2 MiB limit."));continue;}

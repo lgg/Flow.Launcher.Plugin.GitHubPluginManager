@@ -129,6 +129,8 @@ try
     var manualPlan=await manager.PlanProfile(new PortableProfile(1,"Manual settings",[manualRestore]),default);
     Check(manualPlan.Single(x=>x.Plugin.Key=="local").Action=="Review preferences","manual installed plugin supports explicitly selected settings");
     Check((await manager.DiscoverProfileSettings(new("external","External","manual",external.ID),default)).Restricted,"external plugin settings restricted");
+    typeof(PluginMetadata).GetProperty(nameof(PluginMetadata.PluginSettingsDirectoryPath))!.SetValue(external,settingsRoot);
+    Check((await manager.DiscoverProfileSettings(localProfile,default)).Restricted,"shared settings directory with another ID is restricted");
     Check((await manager.DiscoverProfileSettings(new("self","Manager","github",Manager.SelfId,Manager.SelfRepo),default)).Restricted,"manager credentials excluded from discovery");
     flow.AdditionalLoaded.Clear();
     await Reject(() => manager.RunChecked(() => throw new InvalidOperationException("fixture error")),"workspace receives mutation failures");
