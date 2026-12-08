@@ -24,7 +24,10 @@ internal sealed partial class Manager
             try
             {
                 if((File.GetAttributes(metadata)&FileAttributes.ReparsePoint)!=0||new FileInfo(metadata).Length>1024*1024)continue;
-                using var json=JsonDocument.Parse(File.ReadAllBytes(metadata));
+                byte[] bytes=File.ReadAllBytes(metadata);
+                ReadOnlyMemory<byte> jsonBytes=bytes;
+                if(bytes.AsSpan().StartsWith(new byte[]{0xef,0xbb,0xbf}))jsonBytes=jsonBytes[3..];
+                using var json=JsonDocument.Parse(jsonBytes);
                 if(json.RootElement.ValueKind==JsonValueKind.Object&&json.RootElement.EnumerateObject().Any(x=>
                     x.Name.Equals("ID",StringComparison.OrdinalIgnoreCase)&&x.Value.ValueKind==JsonValueKind.String&&
                     string.Equals(x.Value.GetString(),id,StringComparison.OrdinalIgnoreCase)))
@@ -86,6 +89,8 @@ internal sealed partial class Manager
                         if(installed==null||installed.Version!=source.Pending!.Version)continue;
                         EnsureUserPlugin(installed);
                         EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
+                        var expected=Path.Combine(pluginRoot,installed.Name+"-"+installed.Version);
+                        if(!SameDirectory(expected,installed.PluginDirectory)&&PathPresent(expected))continue;
                         var old=Path.Combine(pluginRoot,source.Pending.Prior!.OriginalDirectory);
                         if(!SameDirectory(old,installed.PluginDirectory)&&PathPresent(old))continue;
                         var archive=VerifiedArchive(source.Pending.FileName,source.Pending.Sha256);
@@ -103,6 +108,8 @@ internal sealed partial class Manager
                         if(installed==null||installed.Version!=op.Package.Version)continue;
                         EnsureUserPlugin(installed);
                         EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
+                        var expected=Path.Combine(pluginRoot,installed.Name+"-"+installed.Version);
+                        if(!SameDirectory(expected,installed.PluginDirectory)&&PathPresent(expected))continue;
                         if(op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))continue;
                         if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(op.Package.FileName,op.Package.Sha256),installed.PluginDirectory,allowDiagnosticLogs:true)))continue;
                         ClearNativeOperation(op);

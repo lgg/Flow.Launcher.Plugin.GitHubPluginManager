@@ -92,6 +92,7 @@ internal sealed partial class Manager
                 if(installed.Version!=pending.Version || !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)) ||
                     !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase) && PathPresent(Destination(manifest)))
                     throw new InvalidOperationException("The installed files differ from the pending package. Resolve the conflict before resuming.");
+                EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
                 Store.Put(source with {Pending=null,Receipt=ReplacementReceipt(pending)});
                 api.ShowMsg("Recovery complete","Installed package verified.");
                 return;

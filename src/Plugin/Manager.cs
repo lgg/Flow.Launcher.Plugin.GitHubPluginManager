@@ -365,7 +365,7 @@ internal sealed partial class Manager
             throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
         bool matches = manifest.Version == existing.Version &&
             await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true));
-        bool receiptMatches=await Task.Run(()=>IsManaged(existing,source));
+        bool receiptMatches=matches&&await Task.Run(()=>IsManaged(existing,source));
         if (matches && receiptMatches || source.Adopted && !matches)
         {
             if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version +

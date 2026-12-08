@@ -24,6 +24,7 @@ var downloads = new Dictionary<string, byte[]>();
 var releases = new Dictionary<string, Release>();
 ManualResetEventSlim? reviewGate = null;
 TaskCompletionSource<bool>? reviewEntered = null;
+int reviewRequests=0;
 using var github = new GitHubClient(new FakeHttp(request =>
 {
     string url = request.RequestUri!.AbsoluteUri;
@@ -35,6 +36,7 @@ using var github = new GitHubClient(new FakeHttp(request =>
         if (request.RequestUri.AbsolutePath == "/user")
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"login\":\"fixture-user\"}") };
         string source = segments[2] + "/" + segments[3];
+        if(source=="owner/launcher-review-fixture")Interlocked.Increment(ref reviewRequests);
         if (source == "owner/launcher-review-fixture" && reviewGate != null)
         {
             reviewEntered?.TrySetResult(true);
@@ -693,6 +695,22 @@ try
         Check(manager.Store.SourceRevision==beforeSourceRevision &&
             (await launcher.QueryAsync(sourceQuery,default)).Any(result=>result.Title.Contains("plugin.zip")),
             "notification preferences do not invalidate repository release reviews");
+        var reviewId="9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918";
+        var localReviewPath=Path.Combine(profile,"Plugins","ReviewLocal");
+        Directory.CreateDirectory(localReviewPath);
+        var localReview=FixtureMetadata(reviewId,"Review fixture",localReviewPath);
+        localReview.Website="https://github.com/"+reviewRepo;
+        flow.AdditionalLoaded.Add(localReview);
+        var localRefresh=await launcher.QueryAsync(sourceQuery,default);
+        Check(localRefresh.Single().Title=="Refresh local results","external host metadata changes invalidate source rows independently of source policy");
+        int requestCount=Volatile.Read(ref reviewRequests);
+        flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        localRefresh.Single().Action!(null!);
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete"&&
+            Volatile.Read(ref reviewRequests)==requestCount,"local-only refresh reuses cached network selection");
+        Check((await launcher.QueryAsync(sourceQuery,default)).Any(x=>x.Title.Contains("Bind required")),"refreshed source rows reflect external plugin");
+        flow.AdditionalLoaded.Remove(localReview);
+        Directory.Delete(localReviewPath,true);
         var beforeRevision=manager.Store.Revision;
         var beforeRepoRevision=manager.Store.RepositoryRevision(reviewRepo);
         await manager.Configure(reviewRepo,prerelease:true);
@@ -754,7 +772,7 @@ public class FakeFlow : DispatchProxy
     public bool KeepMarkedDirectories;
     private void MarkForRemoval(string directory)
     {
-        File.WriteAllText(Path.Combine(directory,".delete"),"");
+        File.WriteAllText(Path.Combine(directory,"NeedDelete.txt"),"");
         markedDirectories.Add(directory);
     }
     public void Restart()

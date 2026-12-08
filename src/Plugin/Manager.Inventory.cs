@@ -44,7 +44,7 @@ internal sealed partial class Manager
     internal string ReviewLocalState(Source? source)
     {
         var all=UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata));
-        var selected=source?.PluginId!=null?all.Where(p=>string.Equals(p.ID,source.PluginId,StringComparison.OrdinalIgnoreCase)):all;
+        IEnumerable<PluginMetadata> selected=source?.PluginId!=null?all.Where(p=>string.Equals(p.ID,source.PluginId,StringComparison.OrdinalIgnoreCase)):all;
         var rows=selected.Select(p=>new
         {
             p.ID,p.Version,p.Name,p.Website,p.PluginDirectory,
@@ -143,7 +143,11 @@ internal sealed partial class Manager
             }
         }
         catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name); }
-        if(verified.TryRemove(metadata.ID,out _)&&packageWatcher!=null)InvalidatePackageVerification(directory);
+        if(verified.TryRemove(metadata.ID,out _)&&packageWatcher!=null)
+        {
+            dirtyDirectories[directory]=0;
+            SchedulePackageRefresh();
+        }
         return false;
     }
 

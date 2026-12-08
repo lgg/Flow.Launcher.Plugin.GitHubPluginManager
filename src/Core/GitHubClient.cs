@@ -71,7 +71,7 @@ public sealed class GitHubClient : IDisposable
         return info;
     }
 
-    private readonly ConcurrentDictionary<(string Repo, bool Prerelease, string Pattern, string Architecture, long Generation), (DateTimeOffset At, Selection? Value)> cache = new();
+    private readonly ConcurrentDictionary<(string Repo, bool Prerelease, string Pattern, string Architecture, long Generation,string? Tag), (DateTimeOffset At, Selection? Value)> cache = new();
     public GitHubClient(HttpMessageHandler? handler = null)
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
@@ -81,16 +81,22 @@ public sealed class GitHubClient : IDisposable
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)
     {
-        if(source.ReleaseTag!=null)return await TaggedAsync(source,source.ReleaseTag,architecture,token);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         token = timeout.Token;
         token.ThrowIfCancellationRequested();
         var auth = Volatile.Read(ref credentials);
-        var key = (source.Repo, source.Prerelease, source.AssetPattern ?? "", architecture, auth.Generation);
+        var key = (source.Repo, source.Prerelease, source.AssetPattern ?? "", architecture, auth.Generation,source.ReleaseTag);
         if (!refresh && cache.TryGetValue(key, out var entry) &&
             DateTimeOffset.UtcNow - entry.At < TimeSpan.FromMinutes(5))
             return entry.Value;
+        if(source.ReleaseTag!=null)
+        {
+            var pinned=await TaggedAsync(source,source.ReleaseTag,architecture,token);
+            if(Volatile.Read(ref credentials)!=auth)throw new InvalidOperationException("GitHub authorization changed. Check releases again.");
+            cache[key]=(DateTimeOffset.UtcNow,pinned);
+            return pinned;
+        }
         var all = new List<Release>();
         // Fetch a bounded release history; do not silently mistake an HTTP failure for no releases.
         for (int page = 1; page <= 3; page++)
