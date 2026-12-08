@@ -6,7 +6,7 @@ using System.Windows;
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
 internal sealed record NativeOperation(Pending Package,Backup? Original,string? OriginalDirectory,
-    string? Website,string? UrlSourceCode,string DownloadUrl,string? Author,string? Description);
+    string? Website,string? UrlSourceCode,string DownloadUrl,string? Author,string? Description,bool AwaitingRestart=false);
 
 internal sealed partial class Manager
 {
@@ -59,10 +59,11 @@ internal sealed partial class Manager
     private async Task<bool> NativeOriginalIntact(NativeOperation op,PluginMetadata? installed,Manifest target)
     {
         if(Modified(op.Package.PluginId)||PathPresent(Destination(target)))return false;
-        if(op.Original==null)return installed==null;
+        if(op.Original==null){EnsureNoOtherPackageDirectories(op.Package.PluginId);return installed==null;}
         if(installed==null||installed.Version!=op.Original.Version||
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(installed.PluginDirectory)).Equals(op.OriginalDirectory,StringComparison.OrdinalIgnoreCase))return false;
         EnsureUserPlugin(installed);
+        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
         var original=VerifiedArchive(op.Original.FileName,op.Original.Sha256);
         return await Task.Run(()=>Packages.MatchesDirectory(original,installed.PluginDirectory));
     }
@@ -85,7 +86,8 @@ internal sealed partial class Manager
             throw new InvalidOperationException(clean?"Flow rejected native package without changing the original installation. Archives retained.":
                 "Native package may be partially installed. Journal and archives retained; restart and run ghpm native-resume "+op.Package.PluginId+".",ex);
         }
-        ClearNativeOperation(op);
+        if(op.Package.Kind=="update")SaveNativeOperation(op with {AwaitingRestart=true});
+        else ClearNativeOperation(op);
         RestartNotice("Native package ready",manifest.Name+" "+manifest.Version);
     }
 
@@ -115,6 +117,7 @@ internal sealed partial class Manager
                 !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(manifest))||
                 !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
                 throw new InvalidOperationException("Native package or original directory conflicts with recovery.");
+            EnsureNoOtherPackageDirectories(op.Package.PluginId,installed.PluginDirectory);
             ClearNativeOperation(op);
             api.ShowMsg("Recovery complete","Native package verified.");
             return;
@@ -124,6 +127,7 @@ internal sealed partial class Manager
         if(installed==null&&op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))
             throw new InvalidOperationException("Original native directory remains on disk.");
         EnsureDestinationAvailable(manifest);
+        EnsureNoOtherPackageDirectories(manifest.ID,installed?.PluginDirectory);
         if(api.ShowMsgBox("Resume the saved native package "+manifest.Name+" "+manifest.Version+"?","Native recovery",
             MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
         await CompleteNativeOperation(op,manifest,installed,input);
@@ -149,6 +153,7 @@ internal sealed partial class Manager
             if(manifest.ID!=op.Package.PluginId||manifest.Version!=backup.Version)
                 throw new InvalidDataException("Native original package identity changed.");
             EnsureDestinationAvailable(manifest);
+            EnsureNoOtherPackageDirectories(manifest.ID);
             if(api.ShowMsgBox("Restore original native package "+manifest.Name+" "+manifest.Version+"?","Native recovery",
                 MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
             if(!api.InstallPlugin(NativePackage(op,manifest,input),input))

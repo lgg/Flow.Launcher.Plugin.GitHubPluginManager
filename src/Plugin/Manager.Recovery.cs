@@ -28,7 +28,9 @@ internal sealed partial class Manager
             if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory)))
                 throw new InvalidOperationException("The saved package is already installed.");
             var current = await MakeBackup(existing);
-            var pending = ToPending(normalized, manifest, "rollback");
+            var pending = ToPending(normalized, manifest, "rollback") with
+            { OriginalDirectory=Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)) };
+            await EnsureOriginalUnchanged(existing,current,source,CancellationToken.None);
             Store.Put(source with { Pending = pending, Backup = current });
             normalized = "";
             if (!await api.UninstallPluginAsync(existing, false))
@@ -58,6 +60,8 @@ internal sealed partial class Manager
         if (installed != null)
         {
             EnsureUserPlugin(installed);
+            EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
+            await EnsureLegacyRecoveryPaths(source,pending,installed.PluginDirectory);
             if (installed.Version == pending.Version &&
                 await Task.Run(() => Packages.MatchesDirectory(input, installed.PluginDirectory)))
             {
@@ -85,6 +89,8 @@ internal sealed partial class Manager
             if (manifest.ID != pending.PluginId || manifest.Version != pending.Version)
                 throw new InvalidDataException("Pending package identity has changed.");
             EnsureDestinationAvailable(manifest);
+            EnsureNoOtherPackageDirectories(pending.PluginId);
+            await EnsureLegacyRecoveryPaths(source,pending,null);
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                 throw new InvalidOperationException("Flow rejected restoration. The pending archive is retained for retry.");
             await VerifyStagedPackage(manifest,normalized);
@@ -113,6 +119,7 @@ internal sealed partial class Manager
                 "Recover original plugin", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
             EnsureDestinationAvailable(manifest);
+            EnsureNoOtherPackageDirectories(manifest.ID);
             if (source.Pending.Kind == "update")
             {
                 string pendingNormalized=NewArchive();
@@ -136,7 +143,8 @@ internal sealed partial class Manager
                 RestartNotice("Original package restored",manifest.Name + " " + manifest.Version);
                 return;
             }
-            Store.Put(source with { Pending = ToPending(normalized, manifest, "rollback") });
+            await EnsureLegacyRecoveryPaths(source,source.Pending,null);
+            Store.Put(source with { Pending = ToPending(normalized, manifest, "rollback") with { OriginalDirectory=source.Pending.OriginalDirectory } });
             string saved = normalized;
             normalized = "";
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, saved), saved))
@@ -199,6 +207,8 @@ internal sealed partial class Manager
                 ValidateIdentity(source,target);
                 if(!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(target),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(target)))
                     throw new InvalidOperationException("A conflicting pending package directory exists. Resolve it first.");
+                EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
+                await EnsureLegacyRecoveryPaths(source,source.Pending,installed.PluginDirectory);
                 Store.Put(source with { Pending = null });
             }
             finally{DeleteTemporary(normalized);}

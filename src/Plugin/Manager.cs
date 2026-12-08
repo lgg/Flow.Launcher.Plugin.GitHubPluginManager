@@ -365,7 +365,7 @@ internal sealed partial class Manager
             throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
         bool matches = manifest.Version == existing.Version &&
             await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true));
-        bool receiptMatches=await Task.Run(()=>IsManaged(existing,source));
+        bool receiptMatches=matches&&await Task.Run(()=>IsManaged(existing,source));
         if (matches && receiptMatches || source.Adopted && !matches)
         {
             if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version +
@@ -445,7 +445,9 @@ internal sealed partial class Manager
                         return false;
                     }
                     var backup = await MakeBackup(existing);
-                    var pending = ToPending(normalized, manifest, "replace");
+                    var pending = ToPending(normalized, manifest, "replace") with
+                    { OriginalDirectory=Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)) };
+                    await EnsureOriginalUnchanged(existing,backup,source,timeout.Token);
                     Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backup, Pending = pending });
                     normalized = ""; // The journal now owns the validated archive.
                     if (!await api.UninstallPluginAsync(existing, false))
@@ -469,6 +471,7 @@ internal sealed partial class Manager
                     Modified(existing.ID) || Require(repo) != source)
                     throw new InvalidOperationException("Plugin or source changed while preparing the backup. Review again.");
                 EnsureUserPlugin(fresh);
+                await EnsureOriginalUnchanged(fresh,backupForUpdate,source,timeout.Token);
                 EnsureDestinationAvailable(manifest);
                 var journal = ToPending(normalized,manifest,"update") with
                 {
@@ -486,6 +489,7 @@ internal sealed partial class Manager
                 if (replace) throw new InvalidOperationException("No installed plugin to replace. Use install.");
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
+                EnsureNoOtherPackageDirectories(manifest.ID);
                 var pending = ToPending(normalized,manifest,"install") with
                 {
                     Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,"")

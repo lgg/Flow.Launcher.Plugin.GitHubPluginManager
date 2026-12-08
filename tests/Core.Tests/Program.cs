@@ -314,7 +314,16 @@ try
     using(var hostDocument=JsonDocument.Parse(File.ReadAllBytes(hostSettings)))
         Check(hostDocument.RootElement.GetProperty("PluginSettings").GetProperty("Plugins").GetProperty(valid.ID).GetProperty("Disabled").GetBoolean(),"offline enabled state restored");
     Check(OfflineSettings.Apply(requestPath,()=>{}).Status=="Complete","offline restore idempotent");
-    Check(OfflineSettings.Rollback(requestPath,()=>{}).Status=="Rolled back","offline rollback");
+    bool interrupted=false;
+    Reject(()=>OfflineSettings.Rollback(requestPath,()=>
+    {
+        if(!interrupted&&File.ReadAllBytes(hostSettings).SequenceEqual(hostJson))
+        {interrupted=true;throw new InvalidOperationException("simulated interruption after first rollback write");}
+    }),"interrupted rollback retains direction");
+    Check(interrupted&&File.ReadAllText(Path.Combine(stage,"transaction.json")).Contains("rolling back")&&
+        File.ReadAllBytes(targetFile).SequenceEqual(desired),"partial rollback must not claim completed restore");
+    Reject(()=>OfflineSettings.Apply(requestPath,()=>{}),"apply refuses interrupted rollback");
+    Check(OfflineSettings.Rollback(requestPath,()=>{}).Status=="Rolled back","offline rollback resumes");
     Check(File.ReadAllBytes(targetFile).SequenceEqual(original)&&File.ReadAllBytes(hostSettings).SequenceEqual(hostJson),"rollback preserves original bytes");
     string driftStage=Path.Combine(flowRoot,"Settings","Plugins","GitHubPluginManager","portable-profiles","offline",Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(Path.Combine(driftStage,"payload"));
@@ -332,7 +341,7 @@ try
         }
     }),"readback detects an external write and refuses to mark transaction complete");
     Check(drifted&&File.ReadAllBytes(targetFile).SequenceEqual(external)&&
-        File.ReadAllText(Path.Combine(driftStage,"transaction.json")).Contains("prepared"),"external change preserved and journal remains prepared");
+        File.ReadAllText(Path.Combine(driftStage,"transaction.json")).Contains("rolling back"),"external change preserved and journal retains rollback direction");
     File.WriteAllBytes(targetFile,original);
     string iconStage=Path.Combine(flowRoot,"Settings","Plugins","GitHubPluginManager","portable-profiles","offline",Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(Path.Combine(iconStage,"payload"));

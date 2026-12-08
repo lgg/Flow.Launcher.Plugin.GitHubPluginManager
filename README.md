@@ -180,8 +180,8 @@ For all commands, options and recovery steps, see the [usage guide](docs/usage.m
 ## Safety and limitations
 
 - Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. Verification of installed release files rejects unexpected payloads; only bounded, non-binary UTF-8 diagnostic logs directly under `logs/` may be excluded. These checks do not prove that plugin code is trustworthy.
-- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks the staged files before finalizing a successful operation.
-- Verified package status is rechecked against the saved ZIP and invalidated when installed files change. Flow's existing native description bindings may still need reopening.
+- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks the staged files and retains forward-update journals until the new package is loaded and the old directory is gone after restart.
+- Verified package status is rechecked against the saved ZIP and invalidated per affected plugin directory when installed files change. Flow's existing native description bindings may still need reopening.
 - The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
 - GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
 - Only eligible JSON settings and approved raster icons are portable. Credentials, history, caches, other binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.

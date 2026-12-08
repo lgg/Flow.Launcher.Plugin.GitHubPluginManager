@@ -11,7 +11,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     private PluginInitContext context = null!;
     private Manager? manager;
     private string? startupError;
-    private sealed record ReviewKey(string Keyword, string Command, Source? Source, long Credentials, long StateRevision);
+    private sealed record ReviewKey(string Keyword, string Command, Source? Source, long Credentials, long StateRevision,string LocalState);
     private int disposed;
     public event ResultUpdatedEventHandler? ResultsUpdated;
     private sealed record ReviewView(Query Query, CancellationToken Token, string Keyword, string Command);
@@ -21,10 +21,11 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     private long ReviewRevision(string command,Source? source) =>
         Aggregate(command)?manager!.Store.SourceRevision:source==null?0:manager!.Store.RepositoryRevision(source.Repo);
     private ReviewKey ReviewIdentity(string keyword,string command,Source? source) =>
-        new(keyword,command,source,manager!.GitHub.CredentialGeneration,ReviewRevision(command,source));
+        new(keyword,command,source,manager!.GitHub.CredentialGeneration,ReviewRevision(command,source),manager.ReviewLocalState(Aggregate(command)?null:source));
     private bool IsCurrent(ReviewKey key) => manager != null &&
         key.Credentials == manager.GitHub.CredentialGeneration &&
         key.StateRevision==ReviewRevision(key.Command,key.Source) &&
+        key.LocalState==manager.ReviewLocalState(Aggregate(key.Command)?null:key.Source) &&
         (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
     private void ObserveReview(Query query,CancellationToken token,string keyword,string command) =>
         Volatile.Write(ref activeReview,new ReviewView(query,token,keyword,command.Trim()));
@@ -38,6 +39,17 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         catch (Exception ex) { context.API.LogWarn(nameof(Main),"Could not publish review results: "+ex.GetType().Name); }
     }
     private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Keyword,string Command),ReviewKey> lastCompleted = new();
+    private static bool SourceCommand(string command)=>command.Split(' ',2)[0] is "source" or "install" or "update" or "replace" or "bind" or "adopt";
+    private bool LocalOnlyRefresh(ReviewKey key)=>
+        SourceCommand(key.Command)&&lastCompleted.TryGetValue((key.Keyword,key.Command),out var previous)&&
+        previous.Credentials==key.Credentials&&previous.StateRevision==key.StateRevision&&previous.Source==key.Source&&
+        previous.LocalState!=key.LocalState&&reviews.Find(previous)?.IsCompletedSuccessfully==true;
+    private Func<CancellationToken,Task<List<Result>>> CachedSourceWork(ReviewKey key,Func<CancellationToken,Task<List<Result>>> original)
+    {
+        if(key.Source==null||!LocalOnlyRefresh(key))return original;
+        return ct=>SourceResults(key.Keyword,key.Source.Repo,key.Command.Split(' ',2)[0],ct,refresh:false);
+    }
     public Main() { }
     internal Main(PluginInitContext ctx,Manager testManager)
     {
@@ -48,7 +60,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     public Task InitAsync(PluginInitContext ctx)
     {
         context = ctx;
-        try { manager = new Manager(ctx); manager.StartWatch(); _ = manager.RefreshLabelsSafe(); }
+        try { manager = new Manager(ctx); manager.StartWatch(); _ = manager.ReconcileAfterStartup(); }
         catch (Exception ex)
         {
             startupError = ex.Message;
@@ -65,6 +77,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         Interlocked.Exchange(ref disposed,1);
         Volatile.Write(ref activeReview,null);
         reviews.Dispose();
+        lastCompleted.Clear();
         manager?.StopWatch();
     }
 
@@ -376,7 +389,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         return results;
     }
 
-    private async Task<List<Result>> SourceResults(string keyword, string repo, string command, CancellationToken token)
+    private async Task<List<Result>> SourceResults(string keyword, string repo, string command, CancellationToken token,bool refresh=true)
     {
         var source = manager!.Require(repo);
         var results = new List<Result>();
@@ -389,7 +402,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         }
         if (manager.Modified(source.PluginId))
             return [Navigate(keyword, "Restart required", repo, "restart", 200)];
-        var state = manager.DescribeSource(source,manager.LocalInventory());
+        var state = manager.DescribeSource(source,manager.LocalInventoryFor(source));
         if (state.Status == "Blocked")
             return [Info("[Blocked] " + state.Name,state.Detail)];
         var existing = manager.Installed(source.PluginId);
@@ -406,7 +419,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             results.Add(new Result { Title = "[" + state.Status + "] " + state.Name, SubTitle = state.Detail + " · " + repo,
                 IcoPath = Icon, Score = 150, Action = _ => false });
         }
-        var selected = await manager.Latest(source, true, token);
+        var selected = await manager.Latest(source, refresh, token);
         if (selected == null) results.Add(Info("No matching release ZIP", "Check the prerelease channel or asset filter."));
         else
         {
@@ -468,10 +481,10 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             return [Info("Checking GitHub…",command + " · results will refresh automatically.")];
         var refresh = new Result
         {
-            Title = task == null ? "Check GitHub releases" : "Check again",
+            Title = task == null ? (LocalOnlyRefresh(key)?"Refresh local results":"Check GitHub releases") : "Check again",
             SubTitle = command + " · network checks run only after selection; no files are changed.",
             IcoPath = Icon, Score = task == null ? 200 : 5,
-            Action = actionContext => { _ = StartReview(keyword,key,work); return false; }
+            Action = actionContext => { _ = StartReview(keyword,key,task==null?CachedSourceWork(key,work):work); return false; }
         };
         if (task == null) return [refresh];
         if (task.IsCompletedSuccessfully) return [..task.Result,refresh];
@@ -542,7 +555,12 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             if (Volatile.Read(ref disposed) != 0) return;
             if (IsCurrent(key) && ReferenceEquals(reviews.Find(key),task))
             {
-                PublishReview(keyword,key.Command,ReviewResults(keyword,key.Command,key.Source,work));
+                if(lastCompleted.Count>64)lastCompleted.Clear();
+                lastCompleted[(keyword,key.Command)]=key;
+                // Keep explicit Check again independent of the cached local-only reconstruction.
+                Func<CancellationToken,Task<List<Result>>> nextWork=key.Source!=null&&SourceCommand(key.Command)
+                    ?ct=>SourceResults(keyword,key.Source.Repo,key.Command.Split(' ',2)[0],ct):work;
+                PublishReview(keyword,key.Command,ReviewResults(keyword,key.Command,key.Source,nextWork));
                 context.API.ShowMsgWithButton("GitHub check complete","Review results",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);
             }
