@@ -11,8 +11,8 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 | ghpm export | Open portable profile export and discover available settings |
 | ghpm profile | Open profile import and comparison |
 | ghpm profile import | Open profile import |
-| ghpm profile check | Compare the current profile |
-| ghpm profile apply | Open reviewed profile application |
+| ghpm profile check | Open comparison and reload the current source if a profile is already loaded |
+| ghpm profile apply | Open import/compare; apply selected actions explicitly in the UI |
 | ghpm profile resume | Resume the last profile application |
 | ghpm profile saved | Open saved profile references |
 | ghpm installed [search] | List all loaded plugins |
