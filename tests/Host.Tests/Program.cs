@@ -293,7 +293,10 @@ try
     var same = Publish(fork,"1.0.0",id);
     await Reject(() => manager.Apply(fork,same.Release,same.Asset,false),"duplicate source pin refused");
     await manager.Remove(repo);
-    Check(!await manager.Apply(fork,same.Release,same.Asset,false),"same version binding does not replace");
+    var unboundFork=manager.Require(fork);
+    Check(!await manager.Apply(fork,same.Release,same.Asset,false,notify:true,allowAdoption:false) &&
+        manager.Require(fork)==unboundFork,"notification preference cannot permit adoption when policy forbids it");
+    Check(!await manager.Apply(fork,same.Release,same.Asset,false,notify:false,allowAdoption:true),"same version adoption works independently of notifications");
     Check(manager.Require(fork).PluginId == id && !flow.Modified.Contains(id),"fork bound without modification");
     Check(await manager.Apply(fork,same.Release,same.Asset,true),"explicit replacement staged");
     flow.Restart();

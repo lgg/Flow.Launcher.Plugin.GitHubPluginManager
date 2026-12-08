@@ -162,7 +162,9 @@ public sealed class StateStore
         if (pending.Kind is "replace" or "rollback") return pending.Prior == null;
         return pending.Kind == "update" && pending.Prior is { } prior &&
             !string.IsNullOrEmpty(prior.OriginalDirectory) && Packages.SafeComponent(prior.OriginalDirectory) &&
-            (prior.PluginId == null || prior.PluginId == source.PluginId) &&
+            (prior.PluginId == source.PluginId || prior.PluginId == null && source.Receipt == null && !source.Adopted) &&
+            Versions.Parse(source.Backup.Version) is { } originalVersion &&
+            Versions.Parse(pending.Version) is { } targetVersion && targetVersion > originalVersion &&
             (prior.Backup == null || ValidArchive(prior.Backup.FileName,prior.Backup.Sha256) && Versions.Parse(prior.Backup.Version) != null);
     }
 

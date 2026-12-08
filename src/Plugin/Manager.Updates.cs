@@ -14,7 +14,11 @@ internal sealed partial class Manager
 
     private async Task<bool> IsOriginalUpdateIntact(Source staged, PluginMetadata existing, Manifest target)
     {
-        if (Modified(existing.ID) || Directory.Exists(Destination(target)) || File.Exists(Destination(target))) return false;
+        if (Modified(existing.ID) || PathPresent(Destination(target))) return false;
+        var current = Installed(existing.ID);
+        if (current == null || current.Version != existing.Version || current.PluginDirectory != existing.PluginDirectory)
+            return false;
+        EnsureUserPlugin(current);
         if (staged.Pending?.Prior is not { } prior ||
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)).Equals(prior.OriginalDirectory,StringComparison.OrdinalIgnoreCase)) return false;
         if (staged.Backup is not { } backup || existing.Version != backup.Version) return false;
@@ -64,7 +68,7 @@ internal sealed partial class Manager
                 {
                     string originalDirectory = Path.Combine(pluginRoot,pending.Prior!.OriginalDirectory);
                     if (!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(originalDirectory,StringComparison.OrdinalIgnoreCase) &&
-                        (Directory.Exists(originalDirectory) || File.Exists(originalDirectory)))
+                        PathPresent(originalDirectory))
                         throw new InvalidOperationException("The original plugin directory is still present. Resolve the conflicting installation before finalizing recovery.");
                     Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
                     api.ShowMsg("Recovery complete","The updated package is installed and verified.");
@@ -76,7 +80,7 @@ internal sealed partial class Manager
                 return;
             }
             string originalPath = Path.Combine(pluginRoot,pending.Prior!.OriginalDirectory);
-            if (Directory.Exists(originalPath) || File.Exists(originalPath))
+            if (PathPresent(originalPath))
                 throw new InvalidOperationException("The original plugin directory remains on disk but is not loaded. Resolve it before installing another package.");
             EnsureDestinationAvailable(manifest);
             if (!api.InstallPlugin(ToUserPlugin(manifest,source.Repo,input),input))
