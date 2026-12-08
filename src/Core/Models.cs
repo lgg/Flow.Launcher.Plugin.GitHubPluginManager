@@ -131,6 +131,8 @@ public sealed class StateStore
     private long revision;
     private long sourceRevision;
     private readonly Dictionary<string,long> repositoryRevisions=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,long> bindingRevisions=new(StringComparer.OrdinalIgnoreCase);
+    public long PluginBindingRevision(string id) { lock(gate)return bindingRevisions.GetValueOrDefault(id); }
     public long SourceRevision { get { lock (gate) return sourceRevision; } }
     public long RepositoryRevision(string repo)
     {
@@ -243,6 +245,10 @@ public sealed class StateStore
                 foreach(var repo in previous.Keys.Union(following.Keys,StringComparer.OrdinalIgnoreCase))
                     if(previous.GetValueOrDefault(repo)!=following.GetValueOrDefault(repo))
                         repositoryRevisions[repo]=sourceRevision;
+                var oldBindings=state.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                var newBindings=next.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                foreach(var id in oldBindings.Keys.Union(newBindings.Keys,StringComparer.OrdinalIgnoreCase))
+                    if(oldBindings.GetValueOrDefault(id)!=newBindings.GetValueOrDefault(id))bindingRevisions[id]=sourceRevision;
             }
             state = next;
             revision++;

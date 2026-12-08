@@ -212,25 +212,92 @@ public static class Packages
                     if (!allowDiagnosticLogs || !relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase) ||
                         relative.Count(c => c == '/') != 1 || !relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase))
                         return false;
-                    using var log = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
-                    if (log.Length > 2L*1024*1024 || (diagnosticBytes += log.Length) > 16L*1024*1024) return false;
-                    using var reader = new StreamReader(log,new System.Text.UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:false);
-                    char[] buffer = new char[4096];
-                    int read, total = 0;
-                    try
-                    {
-                        while ((read = reader.Read(buffer,0,buffer.Length)) != 0)
-                        {
-                            total += read;
-                            if (total > 2*1024*1024 || buffer.AsSpan(0,read).Contains('\0')) return false;
-                        }
-                    }
-                    catch (System.Text.DecoderFallbackException) { return false; }
+                    if(!ReadDiagnosticLog(path,ref diagnosticBytes))return false;
                 }
             }
             return true;
         }
         return Walk(directory);
+    }
+
+    private static bool ReadDiagnosticLog(string path,ref long diagnosticBytes)
+    {
+        using var log = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+        if(log.Length>2L*1024*1024)return false;
+        using var reader=new StreamReader(log,new System.Text.UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:false);
+        char[] buffer=new char[4096];
+        int read,total=0;
+        try
+        {
+            while((read=reader.Read(buffer,0,buffer.Length))!=0)
+            {
+                total+=read;
+                if(total>2*1024*1024||buffer.AsSpan(0,read).Contains('\0'))return false;
+            }
+        }
+        catch(System.Text.DecoderFallbackException){return false;}
+        long bytes=log.Position;
+        diagnosticBytes+=bytes;
+        return bytes<=2L*1024*1024&&diagnosticBytes<=16L*1024*1024;
+    }
+
+    public static bool ContainsPackagedLogs(string archive)
+    {
+        using var zip=ZipFile.OpenRead(archive);
+        return zip.Entries.Any(entry=>
+        {
+            var path=SafePath(entry.FullName);
+            return path.Equals("logs",StringComparison.OrdinalIgnoreCase)||path.StartsWith("logs/",StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    private sealed record FileStamp(string Path,long Length,long Written,long Created,FileAttributes Attributes);
+
+    // A display-only stamp avoids rehashing stable package bytes. It is not a cryptographic receipt.
+    // Operation checks must still use MatchesDirectory and verify the saved archive digest.
+    public static string? DisplayPayloadStamp(string directory,bool ignoreUnpackagedLogs)
+    {
+        if(!Directory.Exists(directory)||(File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)return null;
+        var entries=new List<FileStamp>();
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long diagnosticBytes=0;
+        bool Walk(string current)
+        {
+            foreach(var path in Directory.EnumerateFileSystemEntries(current))
+            {
+                if(seen.Count>=EntryLimit)return false;
+                string relative=SafePath(Path.GetRelativePath(directory,path).Replace('\\','/'));
+                if(!seen.Add(relative))return false;
+                var attributes=File.GetAttributes(path);
+                if((attributes&FileAttributes.ReparsePoint)!=0)return false;
+                bool isDirectory=(attributes&FileAttributes.Directory)!=0;
+                if(ignoreUnpackagedLogs&&relative.Equals("logs",StringComparison.OrdinalIgnoreCase))
+                {
+                    if(!isDirectory||!Walk(path))return false;
+                    continue;
+                }
+                if(ignoreUnpackagedLogs&&relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase))
+                {
+                    if(isDirectory||relative.Count(c=>c=='/')!=1||!relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase)||
+                        !ReadDiagnosticLog(path,ref diagnosticBytes))return false;
+                    continue;
+                }
+                // Directory timestamps can change when a permitted diagnostic directory is created.
+                if(isDirectory)
+                {
+                    entries.Add(new(relative,0,0,0,attributes));
+                    if(!Walk(path))return false;
+                }
+                else
+                {
+                    var info=new FileInfo(path);
+                    entries.Add(new(relative,info.Length,info.LastWriteTimeUtc.Ticks,info.CreationTimeUtc.Ticks,attributes));
+                }
+            }
+            return true;
+        }
+        return Walk(directory)?Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            entries.OrderBy(x=>x.Path,StringComparer.OrdinalIgnoreCase)))):null;
     }
 
     public static void BackupDirectory(string directory, string output)

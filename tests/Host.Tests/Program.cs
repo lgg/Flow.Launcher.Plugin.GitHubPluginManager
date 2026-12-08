@@ -754,6 +754,23 @@ try
         Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete"&&
             Volatile.Read(ref reviewRequests)==requestCount,"local-only refresh reuses cached network selection");
         Check((await launcher.QueryAsync(sourceQuery,default)).Any(x=>x.Title.Contains("Bind required")),"refreshed source rows reflect external plugin");
+        var otherBinding="owner/other-review-binding";
+        manager.Store.Put(new Source(otherBinding,reviewId,"Other source"));
+        var bindingRefresh=await launcher.QueryAsync(sourceQuery,default);
+        Check(bindingRefresh.Single().Title=="Refresh local results","binding a local candidate to another source invalidates the old review");
+        flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bindingRefresh.Single().Action!(null!);
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete"&&
+            (await launcher.QueryAsync(sourceQuery,default)).Any(x=>x.Title.Contains("Bound elsewhere")),"refreshed review identifies conflicting binding");
+        manager.Store.Remove(otherBinding);
+        Check((await launcher.QueryAsync(sourceQuery,default)).Single().Title=="Refresh local results","removing a binding also invalidates review");
+        var catalogRow=new UserPlugin{ID=reviewId,Website="https://github.com/"+reviewRepo};
+        flow.Catalog.Add(catalogRow);
+        Check(manager.ReviewLocalState(manager.Require(reviewRepo)).Contains(reviewRepo),"catalog candidate participates in local review identity");
+        var catalogState=manager.ReviewLocalState(manager.Require(reviewRepo));
+        catalogRow.Website="https://github.com/owner/different-catalog";
+        Check(manager.ReviewLocalState(manager.Require(reviewRepo))!=catalogState,"catalog changes invalidate cached review identity");
+        flow.Catalog.Remove(catalogRow);
         flow.AdditionalLoaded.Remove(localReview);
         Directory.Delete(localReviewPath,true);
         var beforeRevision=manager.Store.Revision;
