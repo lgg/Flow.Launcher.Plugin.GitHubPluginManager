@@ -11,7 +11,17 @@ public static class SettingsAdapters
     public static bool Supports(string? id) => id != null && new[]{Runner,WindowManager,WebSearch}.Contains(id,StringComparer.OrdinalIgnoreCase);
     public static void Validate(ProfilePlugin plugin,ProfileSettings file,byte[] bytes)
     {
+        Profiles.ValidateSettingsTarget(file.Target,plugin.Id);
+        if(PortableAssets.IsIcon(plugin.Id,file.Target))
+        {
+            if(bytes.Length>Profiles.MaxFile||!Profiles.Hash(bytes).Equals(file.Sha256,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Icon size or checksum mismatch.");
+            try{PortableAssets.ValidatePng(bytes);}
+            catch(EndOfStreamException){throw new InvalidDataException("Truncated PNG icon.");}
+            return;
+        }
         Profiles.ValidateSettingsBytes(bytes,file.Sha256);
+        if(PortableAssets.IsManagerPreferences(plugin.Id,file.Target)){PortableAssets.ParsePreferences(bytes);return;}
         if (plugin.SettingsMode != "custom") return;
         if (!Supports(plugin.Id) || !file.Target.Equals("Settings.json",StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Custom adapter requires a supported ID and Settings.json. Use explicit settings mode for other files.");
@@ -48,8 +58,10 @@ public static class SettingsAdapters
                     !search.TryGetProperty("Url",out var url)||url.ValueKind!=JsonValueKind.String ||
                     !Uri.TryCreate(url.GetString(),UriKind.Absolute,out var address)||address.Scheme is not ("http" or "https"))
                     throw new InvalidDataException("Web Search adapter accepts only HTTP(S) search templates.");
-                if(search.TryGetProperty("CustomIcon",out var custom)&&custom.ValueKind==JsonValueKind.True)
-                    throw new InvalidDataException("Custom Web Search icons are not portable through the JSON adapter.");
+                if(search.TryGetProperty("CustomIcon",out var custom)&&custom.ValueKind==JsonValueKind.True&&
+                    (!search.TryGetProperty("Icon",out var icon)||icon.ValueKind!=JsonValueKind.String||
+                    !Packages.SafeComponent(icon.GetString()??"")))
+                    throw new InvalidDataException("Custom Web Search icons require a safe local filename.");
             }
         }
     }

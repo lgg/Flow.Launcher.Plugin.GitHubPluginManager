@@ -153,19 +153,27 @@ public static class Profiles
                 throw new InvalidDataException("Duplicate or too many settings files.");
             foreach (var file in files)
             {
-                Relative(file.Path); ValidateSettingsTarget(file.Target);
+                Relative(file.Path); ValidateSettingsTarget(file.Target,entry.Id);
                 if (file.Sha256 == null || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit))
                     throw new InvalidDataException("Settings require a SHA-256 hash.");
             }
         }
         foreach (var parent in profile.Extends ?? []) Relative(parent);
     }
-    public static void ValidateSettingsTarget(string target)
+    public static void ValidateSettingsTarget(string target,string? pluginId=null)
     {
         Relative(target);
         var parts=target.Split('/');
         if(parts.Length>3)throw new InvalidDataException("Path exceeds the supported depth of two nested directories.");
+        if(PortableAssets.IsManager(pluginId))
+        {
+            if(!PortableAssets.IsManagerPreferences(pluginId,target))
+                throw new InvalidDataException("Manager internal state and credentials are excluded; only portable preferences are supported.");
+            return;
+        }
         // Preserve the portable allowlist, but explain exactly which rule excludes the entry.
+        if(parts.Any(s=>s.EndsWith(".bak",StringComparison.OrdinalIgnoreCase)||s.EndsWith(".backup",StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Backup copy; not required for migration of current settings.");
         if(parts.Any(s=>new[]{"token","credential","secret","password"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
             throw new InvalidDataException("Name suggests credentials or secrets; not exported.");
         if(parts.Any(s=>new[]{"history","clipboard"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
@@ -178,8 +186,8 @@ public static class Profiles
             s.Equals("logs.json",StringComparison.OrdinalIgnoreCase)||s.Equals("log.json",StringComparison.OrdinalIgnoreCase)||
             s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Log data is not portable.");
-        if(!target.EndsWith(".json",StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Unsupported file format; only JSON configuration is portable.");
+        if(!target.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!PortableAssets.IsIcon(pluginId,target))
+            throw new InvalidDataException("Unsupported file format; only JSON settings and approved PNG icon paths are portable.");
     }
     public static void ValidateSettingsBytes(byte[] data,string sha)
     {
@@ -269,7 +277,6 @@ public static class Profiles
                 if (total > MaxTotal) throw new InvalidDataException("Profile bundle too large.");
                 files.Add(setting.Path,data);
             }
-            ValidateSettingsBytes(data,setting.Sha256);
         }
         foreach (var plugin in result.Plugins)
             foreach (var setting in plugin.Settings ?? [])
@@ -353,7 +360,6 @@ public static class Profiles
             foreach (var setting in entry.Settings ?? [])
             {
                 if (!bundle.Files.TryGetValue(setting.Path,out var bytes)) throw new InvalidDataException("Missing settings member.");
-                ValidateSettingsBytes(bytes,setting.Sha256);
                 SettingsAdapters.Validate(entry,setting,bytes);
                 if (expected.Add(setting.Path)) total += bytes.Length;
             }

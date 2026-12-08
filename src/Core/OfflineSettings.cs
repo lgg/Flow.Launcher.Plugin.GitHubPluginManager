@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace GitHubPluginManager.Core;
 
-public sealed record OfflineFile(string Directory,string Target,string Payload,string Sha256,string? OriginalHash);
+public sealed record OfflineFile(string Directory,string Target,string Payload,string Sha256,string? OriginalHash,string? PluginId=null);
 public sealed record OfflinePreference(string Id,bool Enabled,bool ExpectedDisabled);
 public sealed record OfflineRequest(int SchemaVersion,string FlowDataRoot,int HostPid,long HostStartedUtcTicks,
     OfflineFile[] Files,OfflinePreference[] Preferences);
@@ -53,7 +53,10 @@ public static class OfflineSettings
     {
         if(!Packages.SafeComponent(file.Directory)||file.Directory.Contains("GitHubPluginManager",StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Invalid or manager-owned settings directory.");
-        Profiles.ValidateSettingsTarget(file.Target);
+        if(PortableAssets.IsManager(file.PluginId))throw new InvalidDataException("Manager preferences cannot be restored by the offline helper.");
+        if(PortableAssets.IsIcon(file.PluginId,file.Target)&&!PortableAssets.IsIconDestination(file.PluginId,file.Directory,file.Target))
+            throw new InvalidDataException("Icon destination does not match the known plugin directory.");
+        Profiles.ValidateSettingsTarget(file.Target,file.PluginId);
         return "Settings/Plugins/"+file.Directory+"/"+file.Target;
     }
     public static OfflineRequest ReadRequest(string requestPath)
@@ -168,7 +171,8 @@ public static class OfflineSettings
             foreach(var file in request.Files)
             {
                 var data=Read(Local(file.Payload),Profiles.MaxFile);
-                Profiles.ValidateSettingsBytes(data,file.Sha256);
+                SettingsAdapters.Validate(new ProfilePlugin("offline","Offline settings","manual",file.PluginId),
+                    new ProfileSettings(file.Payload,file.Target,file.Sha256),data);
                 Prepare(Target(file),data,file.OriginalHash);
             }
             if(request.Preferences.Length>0)

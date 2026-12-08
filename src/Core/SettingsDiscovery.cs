@@ -2,10 +2,10 @@ using System.Text.Json;
 
 namespace GitHubPluginManager.Core;
 
-public sealed record SettingsCandidate(string Target,long Size,string? Sha256,bool CustomAdapter,string? Restriction,bool IsDirectory=false)
+public sealed record SettingsCandidate(string Target,long Size,string? Sha256,bool CustomAdapter,string? Restriction,bool IsDirectory=false,bool IsIcon=false)
 {
     public bool Allowed => Restriction==null && Sha256!=null;
-    public string Detail => Restriction ?? (CustomAdapter ? "Recognized custom adapter" : "Generic JSON settings");
+    public string Detail => Restriction ?? (IsIcon?"Portable PNG icon":CustomAdapter ? "Recognized custom adapter" : "Generic JSON settings");
     public string DisplayTarget => IsDirectory ? Target.TrimEnd('/')+"/" : Target;
     public string SizeLabel => IsDirectory||(!Allowed&&Size==0)?"—":Size<1024?$"{Size} B":$"{Size/1024.0:0.#} KiB";
 }
@@ -73,14 +73,14 @@ public static class SettingsDiscovery
                         if(isDirectory)
                         {
                             if(depth>=2){results.Add(new(relative,0,null,false,"Nested directory not scanned: exceeds portable depth.",true));continue;}
-                            Profiles.ValidateSettingsTarget(relative+"/Settings.json");
+                            Profiles.ValidateSettingsTarget(relative+"/Settings.json",plugin.Id);
                             await Visit(Profiles.SafeLocalPath(root,relative),depth+1);
                             if(visited>MaxEntries)return;
                             continue;
                         }
                         string safe=Profiles.SafeLocalPath(root,relative);
                         size=new FileInfo(safe).Length;
-                        Profiles.ValidateSettingsTarget(relative);
+                        Profiles.ValidateSettingsTarget(relative,plugin.Id);
                         Profiles.Relative("settings/"+plugin.Id+"/"+relative);
                         if(size>Profiles.MaxFile){results.Add(new(relative,size,null,false,"File exceeds the 2 MiB limit."));continue;}
                         if(readBudget+size>MaxScanBytes||readBudget>=MaxScanBytes)
@@ -95,16 +95,17 @@ public static class SettingsDiscovery
                         }
                         catch {readBudget+=limit;throw;}
                         string hash=Profiles.Hash(bytes);
-                        Profiles.ValidateSettingsBytes(bytes,hash);
                         var setting=new ProfileSettings("settings/"+plugin.Id+"/"+relative,relative,hash);
-                        bool custom=false;
-                        if(SettingsAdapters.Supports(plugin.Id))
+                        bool icon=PortableAssets.IsIcon(plugin.Id,relative);
+                        SettingsAdapters.Validate(plugin with{SettingsMode="settings"},setting,bytes);
+                        bool custom=icon;
+                        if(!icon&&SettingsAdapters.Supports(plugin.Id))
                         {
                             try{SettingsAdapters.Validate(plugin with{SettingsMode="custom"},setting,bytes);custom=true;}
                             catch(InvalidDataException){}
                             catch(JsonException){}
                         }
-                        results.Add(new(relative,bytes.Length,hash,custom,null));
+                        results.Add(new(relative,bytes.Length,hash,custom,null,IsIcon:icon));
                     }
                     catch(InvalidDataException ex){results.Add(new(relative,size,null,false,ex.Message,isDirectory));}
                     catch(JsonException){results.Add(new(relative,size,null,false,"Invalid or unsupported JSON configuration.",isDirectory));}
