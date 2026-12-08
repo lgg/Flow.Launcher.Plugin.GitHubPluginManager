@@ -20,11 +20,13 @@ internal sealed partial class Manager
     {
         var op=ReadProfileState<NativeOperation>(NativeStateName(id));
         if(op==null)return null;
-        if(op.Package==null||!op.Package.PluginId.Equals(id,StringComparison.OrdinalIgnoreCase)||
+        if(op.Package==null||!string.Equals(op.Package.PluginId,id,StringComparison.OrdinalIgnoreCase)||
             op.Package.Kind is not ("install" or "update")||op.Package.Prior!=null||
             BuiltInIds.Contains(id)||string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase)||
             !Uri.TryCreate(op.DownloadUrl,UriKind.Absolute,out var url)||url.Scheme!="https"||url.UserInfo.Length!=0||!url.IsDefaultPort||
-            (op.Package.Kind=="update"&&(op.Original==null||string.IsNullOrEmpty(op.OriginalDirectory)||!Packages.SafeComponent(op.OriginalDirectory)))||
+            Versions.Parse(op.Package.Version)==null||
+            (op.Package.Kind=="update"&&(op.Original==null||string.IsNullOrEmpty(op.OriginalDirectory)||!Packages.SafeComponent(op.OriginalDirectory)||
+                Versions.Parse(op.Original.Version) is not { } originalVersion || Versions.Parse(op.Package.Version)!<=originalVersion))||
             (op.Package.Kind=="install"&&(op.Original!=null||op.OriginalDirectory!=null)))
             throw new InvalidDataException("Invalid native recovery journal.");
         return op;
@@ -110,6 +112,7 @@ internal sealed partial class Manager
         {
             EnsureUserPlugin(installed);
             if((op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))||
+                !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(manifest))||
                 !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
                 throw new InvalidOperationException("Native package or original directory conflicts with recovery.");
             ClearNativeOperation(op);

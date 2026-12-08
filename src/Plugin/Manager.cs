@@ -365,10 +365,12 @@ internal sealed partial class Manager
             throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
         bool matches = manifest.Version == existing.Version &&
             await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true));
-        if (!matches) verified.TryRemove(existing.ID,out _);
-        if (matches && IsManaged(existing,source) || source.Adopted && !matches)
+        bool receiptMatches=await Task.Run(()=>IsManaged(existing,source));
+        if (matches && receiptMatches || source.Adopted && !matches)
         {
-            if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version + " · current files unchanged. Use Replace explicitly to switch to an equal/older build.");
+            if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version +
+                (matches?" · selected release matches.":" · selected release does not match; current build not replaced.")+
+                " Use Replace explicitly to switch to an equal/older build.");
             return (true,false);
         }
         if (api.ShowMsgBox($"Manage installed {existing.Name} {existing.Version} using {source.Repo}?\nRelease version: {manifest.Version}\nPlugin ID verified: {manifest.ID}\n" +

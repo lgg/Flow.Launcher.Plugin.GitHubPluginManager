@@ -565,7 +565,9 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     private void NotifyInvalidated(string keyword,ReviewKey key)
     {
         var current = Volatile.Read(ref activeReview);
-        if(current != null && current.Keyword==keyword && current.Command==key.Command && !current.Token.IsCancellationRequested)
+        var fresh=ReviewIdentity(keyword,key.Command,key.Source==null?null:manager!.Store.Find(key.Source.Repo));
+        if(current != null && current.Keyword==keyword && current.Command==key.Command && !current.Token.IsCancellationRequested &&
+            (fresh==key || reviews.Find(fresh)==null))
             PublishReview(keyword,key.Command,[Info("GitHub check needs refresh","Plugin state or credentials changed."),
                 Navigate(keyword,"Review / retry",key.Command,key.Command,90)]);
         context.API.ShowMsgWithButton("GitHub check needs refresh","Review / retry",
@@ -580,11 +582,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             Action = _ => { context.API.ChangeQuery(keyword + " " + command, true); return false; } };
     private Result Run(string title, string subtitle, Func<Task> action, int score = 100) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = score,
-            Action = actionContext => { _ = RunAndInvalidate(action); return true; } };
-    private async Task RunAndInvalidate(Func<Task> action)
-    {
-        await manager!.Run(action);
-    }
+            Action = actionContext => { _ = manager!.Run(action); return true; } };
     private Result Open(string title, string subtitle, string url) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 10,
             Action = _ => { context.API.OpenWebUrl(url); return true; } };

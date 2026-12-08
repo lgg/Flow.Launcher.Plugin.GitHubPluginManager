@@ -181,13 +181,13 @@ public partial class InventoryPanel : UserControl
             selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
         RollbackButton.IsEnabled = !busy && canChange && selected?.Source?.Backup != null && !pending && selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
         ResumeButton.IsEnabled = !busy && pending && selected?.UserPlugin == true;
-        RecoverButton.IsEnabled = !busy && pending && selected?.Version == "Not installed";
+        RecoverButton.IsEnabled = !busy && pending && selected?.Version == "Not installed" && selected?.Source?.Pending?.Kind!="install";
         RemoveButton.IsEnabled = !busy && selected?.Source != null && !pending && selected.Repo != Manager.SelfRepo;
         RepoButton.IsEnabled = !busy && selected?.Repo != null;
         RepoButton.Visibility = selected?.Repo != null ? Visibility.Visible : Visibility.Collapsed;
         ChannelButton.IsEnabled = FilterButton.IsEnabled = Prerelease.IsEnabled = AssetPattern.IsEnabled = !busy && selected?.Source != null && !pending;
         TagButton.IsEnabled=ReleaseTag.IsEnabled=!busy&&selected?.Source!=null&&!pending&&selected.Repo!=Manager.SelfRepo;
-        CancelButton.IsEnabled = !busy && pending && selected?.Version != "Not installed";
+        CancelButton.IsEnabled = !busy && pending && (selected?.Version != "Not installed" || selected?.Source?.Pending?.Kind=="install");
     }
 
     private async Task CheckSelected(CancellationToken token)

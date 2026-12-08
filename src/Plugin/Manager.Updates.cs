@@ -85,7 +85,8 @@ internal sealed partial class Manager
             if(installed!=null)
             {
                 EnsureUserPlugin(installed);
-                if(installed.Version!=pending.Version || !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
+                if(installed.Version!=pending.Version || !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)) ||
+                    !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase) && PathPresent(Destination(manifest)))
                     throw new InvalidOperationException("The installed files differ from the pending package. Resolve the conflict before resuming.");
                 Store.Put(source with {Pending=null,Receipt=ReplacementReceipt(pending)});
                 api.ShowMsg("Recovery complete","Installed package verified.");
@@ -113,6 +114,8 @@ internal sealed partial class Manager
                 if (installed.Version == pending.Version &&
                     await Task.Run(() => Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
                 {
+                    if(!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(manifest)))
+                        throw new InvalidOperationException("The staged target directory also exists. Resolve the conflicting installation.");
                     string originalDirectory = Path.Combine(pluginRoot,pending.Prior!.OriginalDirectory);
                     if (!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(originalDirectory,StringComparison.OrdinalIgnoreCase) &&
                         PathPresent(originalDirectory))
@@ -132,6 +135,7 @@ internal sealed partial class Manager
             EnsureDestinationAvailable(manifest);
             if (!api.InstallPlugin(ToUserPlugin(manifest,source.Repo,input),input))
                 throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
+            await VerifyStagedPackage(manifest,input);
             Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
             RestartNotice("Update recovered",manifest.Name + " " + manifest.Version);
         }

@@ -32,7 +32,7 @@ internal sealed partial class Manager
 
     private void StartPackageWatcher()
     {
-        if(!Directory.Exists(pluginRoot))return;
+        if(packageWatcher!=null||!Directory.Exists(pluginRoot))return;
         try
         {
             packageWatcher=new FileSystemWatcher(pluginRoot)
@@ -90,12 +90,16 @@ internal sealed partial class Manager
     internal bool IsManaged(PluginMetadata metadata, Source? source)
     {
         if (source?.Receipt is not { } receipt || source.Pending != null || Modified(metadata.ID) ||
-            !verified.TryGetValue(metadata.ID,out var match) || match.Receipt != receipt ||
-            match.Directory != metadata.PluginDirectory || match.Version != metadata.Version) return false;
+            receipt.Version!=metadata.Version || !IsUserPlugin(metadata)) return false;
+        long epoch=Volatile.Read(ref packageEpoch);
         try
         {
-            if (Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),metadata.PluginDirectory,allowDiagnosticLogs:true))
-                return true;
+            if (Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),metadata.PluginDirectory,allowDiagnosticLogs:true) &&
+                Store.Find(source.Repo)==source && !Modified(metadata.ID) && epoch==Volatile.Read(ref packageEpoch))
+            {
+                verified[metadata.ID]=(receipt,metadata.PluginDirectory,metadata.Version);
+                if(epoch==Volatile.Read(ref packageEpoch))return true;
+            }
         }
         catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name); }
         verified.TryRemove(metadata.ID,out _);
@@ -297,7 +301,7 @@ internal sealed partial class Manager
         var metadata = Installed(row.Id) ?? throw new InvalidOperationException("Installed plugin disappeared. Scan again.");
         EnsureUserPlugin(metadata);
         if (Modified(metadata.ID)) throw new InvalidOperationException("Restart Flow Launcher first.");
-        var fresh = LocalInventory().SingleOrDefault(p => p.Id == row.Id);
+        var fresh = (await Task.Run(LocalInventory)).SingleOrDefault(p => p.Id == row.Id);
         if (fresh == null || !fresh.UserPlugin || fresh.Repo != row.Repo || fresh.Source?.PluginId != null)
             throw new InvalidOperationException("The source changed. Scan again.");
         var source = fresh.Source ?? new Source(row.Repo);
