@@ -11,6 +11,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     private PluginInitContext context = null!;
     private Manager? manager;
     private string? startupError;
+    private sealed record ReviewKey(string Command, Source? Source, long Credentials);
+    private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
     public Task InitAsync(PluginInitContext ctx)
     {
         context = ctx;
@@ -26,7 +28,11 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     public Control CreateSettingPanel() => manager != null ? new SettingsPanel(manager, context.API) :
         new UserControl { Content = new TextBlock { Text = startupError ?? "Plugin is not initialized.", TextWrapping = System.Windows.TextWrapping.Wrap } };
 
-    public void Dispose() => manager?.StopWatch();
+    public void Dispose()
+    {
+        reviews.Dispose();
+        manager?.StopWatch();
+    }
 
     public async Task<List<Result>> QueryAsync(Query query, CancellationToken token)
     {
@@ -59,28 +65,31 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     return [new Result { Title = "Open portable profiles — " + view, SubTitle = "Review and confirm profile changes in the manager window", IcoPath = Icon, Score = 100,
                         Action = _ => { manager.OpenManagerWindow(view); return true; } }];
                 case "installed":
-                case "forks":
                 case "untracked":
-                    return await InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),token);
+                    return await Task.Run(() => InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),token),token);
+                case "forks":
+                    return Review(keyword, "forks " + string.Join(" ",words.Skip(1)), null,
+                        ct => InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),ct));
                 case "import":
                     if (arg.Equals("all",StringComparison.OrdinalIgnoreCase))
                         return [Run("Import all verified GitHub candidates", "Review sources and confirm. Checks package IDs without installing files.", manager.ImportAll)];
                     if (arg.Length == 0) return await InventoryResults(keyword,"untracked","",token);
-                    return await ImportResults(keyword,Repositories.Parse(arg),token);
+                    var importRepo = Repositories.Parse(arg);
+                    return Review(keyword,"import " + importRepo,manager.Store.Find(importRepo),
+                        ct => ImportResults(keyword,importRepo,ct));
                 case "add":
                     if (arg.Length == 0) return [Info("Add a GitHub repository", "Type ghpm add owner/repo or a GitHub repository URL.")];
                     string repo = Repositories.Parse(arg);
                     if (tail.Length > 0) throw new FormatException("Add one repository at a time.");
                     return [Run("Track " + repo, "Trust this source for future explicit installs and updates. No code is installed now.", () => manager.Add(repo))];
                 case "list":
-                    return ListSources(keyword, string.Join(" ", words.Skip(1)));
+                    return await Task.Run(() => ListSources(keyword, string.Join(" ", words.Skip(1))),token);
                 case "self":
                     if (arg.Length != 0) return [Info("Unexpected arguments", "Use ghpm self.")];
                     return [Run("Check and update GitHub Plugin Manager", "Installed " + manager.CurrentVersion + " · official GitHub source", manager.UpdateSelf)];
                 case "updates":
-                    return await Updates(keyword, false, token);
                 case "check":
-                    return await Updates(keyword, true, token);
+                    return Review(keyword,command,null,ct => Updates(keyword,command == "check",ct));
                 case "adopt":
                 case "bind":
                 case "source":
@@ -90,7 +99,18 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     if (command == "update" && arg.Equals("all", StringComparison.OrdinalIgnoreCase))
                         return [Run("Update all eligible tracked plugins", "Uses one unambiguous ZIP per newer release; skips unbound, ambiguous and pending sources. Review each source first.", manager.UpdateAll)];
                     if (arg.Length == 0) return SourcePicker(keyword, command);
-                    return await SourceResults(keyword, Repositories.Parse(arg), command, token);
+                    var sourceRepo = Repositories.Parse(arg);
+                    var source = manager.Store.Find(sourceRepo);
+                    if (source == null)
+                    {
+                        if (command is "install" or "update" or "source")
+                            return [new Result { Title = "Track and check " + sourceRepo,
+                                SubTitle = "Add this GitHub source and look for a release ZIP. No plugin files will change until you choose a package.",
+                                IcoPath = Icon, Score = 200, Action = actionContext => { _ = TrackThenReview(keyword,sourceRepo,command); return false; } }];
+                        return [Navigate(keyword,"Track repository first",sourceRepo,"add " + sourceRepo,200)];
+                    }
+                    return Review(keyword,command + " " + sourceRepo,source,
+                        ct => SourceResults(keyword,sourceRepo,command,ct));
                 case "remove":
                 case "rollback":
                 case "resume":
@@ -337,13 +357,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             results.Add(new Result { Title = "[" + state.Status + "] " + state.Name, SubTitle = state.Detail + " · " + repo,
                 IcoPath = Icon, Score = 150, Action = _ => false });
         }
-        Selection? selected = null;
-        string? checkError = null;
-        try { selected = await manager.Latest(source, false, token); }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception ex) { checkError = ex.Message; }
-        if (checkError != null) results.Add(Info("Release check failed", checkError));
-        else if (selected == null) results.Add(Info("No matching release ZIP", "Check the prerelease channel or asset filter."));
+        var selected = await manager.Latest(source, true, token);
+        if (selected == null) results.Add(Info("No matching release ZIP", "Check the prerelease channel or asset filter."));
         else
         {
             foreach (var asset in selected.Assets)
@@ -389,6 +404,66 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         return results;
     }
 
+    private List<Result> Review(string keyword,string command,Source? source,Func<CancellationToken,Task<List<Result>>> work)
+    {
+        command = command.Trim();
+        var key = new ReviewKey(command,source,manager!.GitHub.CredentialGeneration);
+        var task = reviews.Find(key);
+        if (task is { IsCompleted: false })
+            return [Info("Checking GitHub…",command + " · a notification will appear when the check finishes.")];
+        var refresh = new Result
+        {
+            Title = task == null ? "Check GitHub releases" : "Check again",
+            SubTitle = command + " · network checks run only after selection; no files are changed.",
+            IcoPath = Icon, Score = task == null ? 200 : 5,
+            Action = actionContext => { _ = StartReview(keyword,key,work); return false; }
+        };
+        if (task == null) return [refresh];
+        if (task.IsCompletedSuccessfully) return [..task.Result,refresh];
+        return [Info("GitHub check failed",ReviewError(task.Exception?.GetBaseException())),refresh];
+    }
+
+    private static string ReviewError(Exception? error) => error switch
+    {
+        OperationCanceledException => "GitHub check timed out or was cancelled. Check your connection and try again.",
+        null => "The check was cancelled. Try again.",
+        _ => error.Message
+    };
+
+    private async Task TrackThenReview(string keyword,string repo,string command)
+    {
+        await manager!.Run(() => manager.Add(repo));
+        if (manager.Store.Find(repo) is not { } source) return;
+        var key = new ReviewKey(command + " " + repo,source,manager.GitHub.CredentialGeneration);
+        await StartReview(keyword,key,ct => SourceResults(keyword,repo,command,ct));
+    }
+
+    private async Task StartReview(string keyword,ReviewKey key,Func<CancellationToken,Task<List<Result>>> work)
+    {
+        Task<List<Result>>? task = null;
+        try
+        {
+            var started = reviews.Start(key,work);
+            task = started.Task;
+            if (!started.Started) return;
+            context.API.ShowMsg("Checking GitHub",key.Command + " · waiting for release information.");
+            await task;
+            if (ReferenceEquals(reviews.Find(key),task))
+                context.API.ShowMsgWithButton("GitHub check complete","Review results",
+                    () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);
+        }
+        catch (Exception ex)
+        {
+            if (task == null || ReferenceEquals(reviews.Find(key),task))
+            {
+                string message = ReviewError(ex);
+                context.API.LogWarn(nameof(Main),message);
+                context.API.ShowMsgWithButton("GitHub check failed","Review / retry",
+                    () => context.API.ChangeQuery(keyword + " " + key.Command,true),message);
+            }
+        }
+    }
+
     private static Result Info(string title, string subtitle) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 100, Action = _ => false };
     private Result Navigate(string keyword, string title, string subtitle, string command, int score = 50) =>
@@ -396,7 +471,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             Action = _ => { context.API.ChangeQuery(keyword + " " + command, true); return false; } };
     private Result Run(string title, string subtitle, Func<Task> action, int score = 100) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = score,
-            Action = actionContext => { _ = manager!.Run(action); return true; } };
+            Action = actionContext => { reviews.Clear(); _ = manager!.Run(action); return true; } };
     private Result Open(string title, string subtitle, string url) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 10,
             Action = _ => { context.API.OpenWebUrl(url); return true; } };

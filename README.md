@@ -203,3 +203,5 @@ Third-party dependencies and plugins managed by this application retain their ow
 <div align="center">
   <sub>Built for Flow Launcher · No GitHub account required for public repositories</sub>
 </div>
+
+To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). When the check finishes, select **Review results** in the notification or repeat the command, then choose the release ZIP. Checks and downloads report their status; tracking alone never installs a plugin.

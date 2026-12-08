@@ -11,6 +11,7 @@ public sealed class GitHubClient : IDisposable
     private sealed record Credentials(string? Token, long Generation);
     private Credentials credentials = new(null, 0);
     public bool HasToken => Volatile.Read(ref credentials).Token != null;
+    public long CredentialGeneration => Volatile.Read(ref credentials).Generation;
 
     public static string ValidateToken(string token)
     {
@@ -75,7 +76,7 @@ public sealed class GitHubClient : IDisposable
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(60) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.5.3");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.5.4");
     }
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)

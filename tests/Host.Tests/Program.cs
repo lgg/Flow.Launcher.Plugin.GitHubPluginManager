@@ -86,6 +86,34 @@ async Task Reject(Func<Task> work, string message)
 try
 {
     Check(manager.Require(Manager.SelfRepo).PluginId == Manager.SelfId,"self source registered without manual add");
+    using (var queue = new ReviewQueue<string,int>())
+    {
+        var gate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = queue.Start("install owner/repo",_ => gate.Task);
+        Check(started.Started && !started.Task.IsCompleted && ReferenceEquals(queue.Find("install owner/repo"),started.Task),
+            "explicit release review returns immediately while network is pending");
+        var repeated = queue.Start("install owner/repo",_ => Task.FromResult(99));
+        Check(!repeated.Started && ReferenceEquals(repeated.Task,started.Task),"duplicate pending checks are coalesced");
+        queue.Clear();
+        Check(ReferenceEquals(queue.Find("install owner/repo"),started.Task),"pending checks survive cache invalidation for deduplication");
+        gate.SetResult(42);
+        Check(await started.Task == 42 && await queue.Find("install owner/repo")! == 42,"completed check is available for review");
+        queue.Clear();
+        Check(queue.Find("install owner/repo") == null,"completed review invalidates after an action");
+        var failed = queue.Start("update owner/repo",_ => Task.FromException<int>(new TimeoutException("GitHub timeout")));
+        try { await failed.Task; } catch (TimeoutException) { }
+        Check(queue.Find("update owner/repo")!.IsFaulted,"failed check remains visible for retry");
+        var retry = queue.Start("update owner/repo",_ => Task.FromResult(43));
+        Check(retry.Started && await retry.Task == 43,"failed checks can be retried");
+    }
+    using (var timedOutClient = new GitHubClient(new FakeHttp(_ => throw new TaskCanceledException())))
+    {
+        var timedOutManager = new Manager(context,timedOutClient);
+        bool clearTimeout = false;
+        try { await timedOutManager.Latest(new Source("owner/repo"),true,default); }
+        catch (TimeoutException ex) { clearTimeout = ex.Message.Contains("45 seconds"); }
+        Check(clearTimeout,"release deadline is reported as an actionable timeout, not an unexplained cancellation");
+    }
     PluginMetadata FixtureMetadata(string fixtureId,string name,string path)
     {
         var metadata = new PluginMetadata { ID = fixtureId, Name = name, Version = "1.0.0", ExecuteFileName = "Fixture.dll", IcoPath = "icon.png" };
