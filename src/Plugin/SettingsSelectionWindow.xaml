@@ -25,7 +25,8 @@
     </DataGridTemplateColumn>
     <DataGridTextColumn Header="Relative file" Binding="{Binding Target}" IsReadOnly="True" Width="*"/>
     <DataGridTextColumn Header="Size" Binding="{Binding SizeLabel}" IsReadOnly="True" Width="85"/>
-    <DataGridTextColumn Header="Availability / adapter" Binding="{Binding Detail}" IsReadOnly="True" Width="2*">
+    <DataGridTextColumn Header="Export status" Binding="{Binding ExportStatus}" IsReadOnly="True" Width="110"/>
+    <DataGridTextColumn Header="Reason / adapter" Binding="{Binding Detail}" IsReadOnly="True" Width="2*">
      <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
     </DataGridTextColumn>
    </DataGrid.Columns>

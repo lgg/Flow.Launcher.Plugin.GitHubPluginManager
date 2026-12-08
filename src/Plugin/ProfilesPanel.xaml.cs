@@ -198,6 +198,7 @@ public partial class ProfilesPanel : UserControl
         CommitExportSelection();
         var profile=await manager.ExportProfileAsync(token);
         var previous=export.ToDictionary(row=>row.Plugin.Key,StringComparer.OrdinalIgnoreCase);
+        var selectedKey=(ExportRows.SelectedItem as ExportRow)?.Plugin.Key;
         exportScanned=false;
         export.Clear();
         foreach(var entry in profile.Plugins)
@@ -223,7 +224,8 @@ public partial class ProfilesPanel : UserControl
             }
         }
         exportScanned=true;
-        Status.Text=$"{export.Count} entries · {export.Sum(r=>r.Scan?.Available??0)} available settings files · {export.Sum(r=>r.Scan?.Blocked??0)} restricted."+
+        ExportRows.SelectedItem=export.FirstOrDefault(r=>r.Plugin.Key==selectedKey)??export.FirstOrDefault(r=>r.Scan?.Available>0)??export.FirstOrDefault();
+        Status.Text=$"{export.Count} plugins/sources · {export.Sum(r=>r.Scan?.Available??0)} eligible files · {export.Sum(r=>r.Scan?.Blocked??0)} excluded entries."+
             (removed>0?$" {removed} changed or missing selections cleared.":"");
     }
     private void CommitExportSelection()
@@ -332,16 +334,53 @@ public partial class ProfilesPanel : UserControl
                 SettingsMode=references.Count==0?null:SettingsDiscovery.Mode(row.Settings)});
         }
         var bundle=new LoadedProfile(new PortableProfile(1,ExportName.Text.Trim(),selected.ToArray()),contents,"local export");
+        // Review the actual revalidated snapshot, including every skipped discovery entry.
+        Profiles.Validate(bundle.Profile);
+        if(!ShowExportReview(export,contents.Count))return;
+        token.ThrowIfCancellationRequested();
         var dialog=new SaveFileDialog { Filter=contents.Count==0?"Profile JSON (*.json)|*.json|Profile ZIP (*.zip)|*.zip":"Portable ZIP (*.zip)|*.zip",
             FileName="flow-profile",DefaultExt=contents.Count==0?".json":".zip",AddExtension=true };
         if(dialog.ShowDialog()!=true) return;
-        if(contents.Count>0 && api.ShowMsgBox("Export these selected settings files? Review them for sensitive data, commands and machine-specific values before sharing.\n\n"+
-            string.Join("\n",selected.SelectMany(p=>(p.Settings??[]).Select(s=>p.Name+" — "+s.Target))),
-            "Confirm portable settings export",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)
-            return;
+        token.ThrowIfCancellationRequested();
         await Task.Run(()=>Profiles.Export(dialog.FileName,bundle),token);
         Status.Text=$"Exported {selected.Count} entries and {contents.Count} settings files to {dialog.FileName}";
     });
+    private bool ShowExportReview(IEnumerable<ExportRow> all,int fileCount)
+    {
+        var rows=all.ToArray();
+        var document=new System.Text.StringBuilder();
+        document.AppendLine($"Export format: {(fileCount==0?"JSON (or ZIP without settings)":"ZIP")}").AppendLine(
+            $"{rows.Count(r=>r.Selected)} plugins/sources included · {fileCount} settings files included · {rows.Count(r=>!r.Selected)} plugins/sources omitted.")
+            .AppendLine("Portable profiles are not complete folder backups. Excluded directories are not scanned recursively.").AppendLine();
+        foreach(var row in rows)
+        {
+            document.AppendLine((row.Selected?"INCLUDE PLUGIN: ":"OMIT PLUGIN: ")+row.Name+" ("+row.Source+")");
+            if(!row.Selected){document.AppendLine();continue;}
+            if(row.Scan?.Problem!=null)document.AppendLine("  Scan note: "+row.Scan.Problem);
+            if(row.Scan?.Files.Length is not >0)document.AppendLine("  No discovered settings entries.");
+            foreach(var file in row.FileDetails)
+                document.AppendLine($"  {file.Status}: {file.Target} [{file.Size}] — {file.Reason}");
+            document.AppendLine();
+        }
+        var viewer=new Window{Title="Review portable profile export",Width=850,Height=640,MinWidth=480,MinHeight=300,
+            Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false,
+            Background=System.Windows.Media.Brushes.Transparent};
+        viewer.SetResourceReference(Control.BackgroundProperty,"Color01B");
+        viewer.SetResourceReference(Control.ForegroundProperty,"Color05B");
+        var layout=new DockPanel{Margin=new Thickness(16)};
+        var note=new TextBlock{Text="Review included and excluded entries. Settings may contain local paths or sensitive values. Only the listed included files will be exported.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)};
+        DockPanel.SetDock(note,Dock.Top);layout.Children.Add(note);
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
+        var cancel=new Button{Content="Cancel",IsCancel=true,Padding=new Thickness(16,7,16,7),Margin=new Thickness(0,0,8,0)};
+        var save=new Button{Content="Continue to save",IsDefault=true,Padding=new Thickness(16,7,16,7)};
+        save.Click+=(_,_)=>viewer.DialogResult=true;
+        actions.Children.Add(cancel);actions.Children.Add(save);DockPanel.SetDock(actions,Dock.Bottom);layout.Children.Add(actions);
+        var report=new TextBox{Text=document.ToString(),IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto,FontFamily=new System.Windows.Media.FontFamily("Consolas")};
+        report.SetResourceReference(Control.BackgroundProperty,"Color02B");report.SetResourceReference(Control.ForegroundProperty,"Color05B");
+        layout.Children.Add(report);viewer.Content=layout;
+        return viewer.ShowDialog()==true;
+    }
     private void RefreshSaved()=>SavedRows.ItemsSource=manager.SavedProfiles();
     private void Saved_Changed(object sender,SelectionChangedEventArgs e)
     {
@@ -372,10 +411,12 @@ public partial class ProfilesPanel : UserControl
         public string Result {get=>result;set{result=value;PropertyChanged?.Invoke(this,new(nameof(Result)));}}
         public event PropertyChangedEventHandler? PropertyChanged;
     }
+    private sealed record ExportFileDetail(string Target,string Size,string Status,string Reason);
     private sealed class ExportRow(ProfilePlugin plugin):INotifyPropertyChanged
     {
         public ProfilePlugin Plugin{get;}=plugin;
-        public bool Selected{get;set;}=true;
+        private bool selected=true;
+        public bool Selected{get=>selected;set{if(selected==value)return;selected=value;PropertyChanged?.Invoke(this,new(nameof(Selected)));Refresh();}}
         public string Name=>Plugin.Name;
         public string Source=>Plugin.Source;
         public SettingsScan? Scan{get;private set;}
@@ -383,9 +424,18 @@ public partial class ProfilesPanel : UserControl
         public string SettingsSummary=>Scan==null?"Not scanned":Scan.Summary(Settings.Length)+
             (SettingsDiscovery.Mode(Settings)=="custom"?" · custom adapter":
                 Settings.Length==0&&Scan.Files.Any(f=>f.Allowed&&f.CustomAdapter)?" · adapter available":"");
+        public string IncludedSummary=>Scan==null?"Not scanned":!Selected?"Plugin omitted":
+            Scan.Available>0?$"{Settings.Length} / {Scan.Available}"+
+            (SettingsDiscovery.Mode(Settings)=="custom"?" · custom adapter":""):Scan.Summary(0);
+        public string ExcludedSummary=>Scan==null?"—":Scan.Restricted&&Scan.Blocked==0?"Source excluded":
+            Scan.Blocked==0?"0":Scan.BlockedDirectories>0?$"{Scan.Blocked} ({Scan.BlockedDirectories} folders)":Scan.Blocked.ToString();
         public string SettingsDetail=>Scan==null?"Settings not scanned.":string.Join(" · ",
-            new[]{Scan.Directory,Scan.Problem,Scan.Available>0?$"{Scan.Available} available, {Settings.Length} included, {Scan.Blocked} restricted":Scan.Summary(0)}
+            new[]{Scan.Directory,Scan.Problem,$"{Scan.Available} eligible files; {(Selected?Settings.Length:0)} included; {Scan.Blocked} excluded entries",
+                Scan.BlockedDirectories>0?$"{Scan.BlockedDirectories} excluded folders not scanned":null,!Selected?"Plugin omitted from export":null}
             .Where(s=>!string.IsNullOrWhiteSpace(s)));
+        public ExportFileDetail[] FileDetails=>Scan?.Files.Select(file=>new ExportFileDetail(file.DisplayTarget,file.SizeLabel,
+            SettingsDiscovery.DescribeSelection(file,Settings.Contains(file),Selected),
+            file.IsDirectory&&!file.Allowed?file.Detail+" (folder contents not scanned)":file.Detail)).ToArray()??[];
         public event PropertyChangedEventHandler? PropertyChanged;
         internal void SetScan(SettingsScan scan){Scan=scan;Refresh();}
         internal void SetSelection(IEnumerable<SettingsCandidate> selected)
@@ -399,6 +449,9 @@ public partial class ProfilesPanel : UserControl
         {
             PropertyChanged?.Invoke(this,new(nameof(SettingsSummary)));
             PropertyChanged?.Invoke(this,new(nameof(SettingsDetail)));
+            PropertyChanged?.Invoke(this,new(nameof(IncludedSummary)));
+            PropertyChanged?.Invoke(this,new(nameof(ExcludedSummary)));
+            PropertyChanged?.Invoke(this,new(nameof(FileDetails)));
         }
     }
 }

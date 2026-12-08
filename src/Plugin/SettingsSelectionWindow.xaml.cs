@@ -13,7 +13,7 @@ public partial class SettingsSelectionWindow:Window
         InitializeComponent();
         Heading.Text=pluginName+" · settings";
         DirectoryLabel.Text=scan.Directory??"No accessible settings directory";
-        Diagnostic.Text=scan.Problem??"Choose only files you want to migrate. Restricted entries cannot be selected.";
+        Diagnostic.Text=scan.Problem??"Choose files to export. Excluded folders are not scanned; excluded entries cannot be selected.";
         rows=scan.Files.Select(f=>new FileRow(f,selected.Contains(f))).ToArray();
         foreach(var row in rows)row.PropertyChanged+=(_,_)=>Refresh();
         FileRows.ItemsSource=rows;Refresh();
@@ -46,11 +46,12 @@ public partial class SettingsSelectionWindow:Window
     {
         public SettingsCandidate Candidate{get;}=candidate;
         private bool selected=initial&&candidate.Allowed;
-        public bool Selected{get=>selected;set{if(selected==(value&&Allowed))return;selected=value&&Allowed;PropertyChanged?.Invoke(this,new(nameof(Selected)));}}
+        public bool Selected{get=>selected;set{if(selected==(value&&Allowed))return;selected=value&&Allowed;PropertyChanged?.Invoke(this,new(nameof(Selected)));PropertyChanged?.Invoke(this,new(nameof(ExportStatus)));}}
         public bool Allowed=>Candidate.Allowed;
-        public string Target=>Candidate.Target;
-        public string Detail=>Candidate.Detail;
-        public string SizeLabel=>Candidate.Allowed?$"{Candidate.Size/1024.0:0.#} KiB":"—";
+        public string Target=>Candidate.DisplayTarget;
+        public string ExportStatus=>SettingsDiscovery.DescribeSelection(Candidate,Selected);
+        public string Detail=>Candidate.Detail+(Candidate.IsDirectory?" (folder contents not scanned)":"");
+        public string SizeLabel=>Candidate.SizeLabel;
         public event PropertyChangedEventHandler? PropertyChanged;
     }
 }

@@ -285,7 +285,11 @@ try
             var restoredSelectionWindow=new SettingsSelectionWindow("Fixture",pickerScan,[availableSetting,blockedSetting]);
             Check(restoredSelectionWindow.Chosen.SequenceEqual(new[]{availableSetting}),"settings picker restores only allowed selections");
             restoredSelectionWindow.Close();
-            Check(profilesPanel.FindName("PlanRows")!=null&&profilesPanel.FindName("ExportRows")!=null&&profilesPanel.FindName("SavedRows")!=null,"profile workspace XAML");
+            Check(profilesPanel.FindName("PlanRows")!=null&&profilesPanel.FindName("ExportRows")!=null&&profilesPanel.FindName("SavedRows")!=null&&
+                profilesPanel.FindName("ExportFileDetails")!=null,"profile workspace XAML and inline settings details");
+            var profileTabs=(System.Windows.Controls.TabControl)profilesPanel.FindName("Views");
+            Check(profileTabs.OverridesDefaultStyle&&profileTabs.Items.Cast<System.Windows.Controls.TabItem>().All(tab=>tab.OverridesDefaultStyle),
+                "profile tabs use self-contained templates instead of host icon glyphs");
             var window = new ManagerWindow(manager,api);
             Check(window.FindName("ProfilesTab")!=null&&window.FindName("ProfilesHost")!=null,"profile workspace navigation");
             Check(window.WindowStyle == WindowStyle.SingleBorderWindow && window.ResizeMode == ResizeMode.CanResize,

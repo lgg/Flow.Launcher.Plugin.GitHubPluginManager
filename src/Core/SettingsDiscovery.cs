@@ -2,16 +2,19 @@ using System.Text.Json;
 
 namespace GitHubPluginManager.Core;
 
-public sealed record SettingsCandidate(string Target,long Size,string? Sha256,bool CustomAdapter,string? Restriction)
+public sealed record SettingsCandidate(string Target,long Size,string? Sha256,bool CustomAdapter,string? Restriction,bool IsDirectory=false)
 {
     public bool Allowed => Restriction==null && Sha256!=null;
     public string Detail => Restriction ?? (CustomAdapter ? "Recognized custom adapter" : "Generic JSON settings");
+    public string DisplayTarget => IsDirectory ? Target.TrimEnd('/')+"/" : Target;
+    public string SizeLabel => IsDirectory||(!Allowed&&Size==0)?"—":Size<1024?$"{Size} B":$"{Size/1024.0:0.#} KiB";
 }
 
 public sealed record SettingsScan(string? Directory,SettingsCandidate[] Files,string? Problem=null,bool Restricted=false)
 {
     public int Available => Files.Count(f=>f.Allowed);
     public int Blocked => Files.Count(f=>!f.Allowed);
+    public int BlockedDirectories => Files.Count(f=>!f.Allowed&&f.IsDirectory);
     public string Summary(int included)
     {
         string status=Available>0 ? included>0?$"Included ({included}/{Available})":$"Available ({Available})":
@@ -53,29 +56,32 @@ public static class SettingsDiscovery
                     token.ThrowIfCancellationRequested();
                     if(++visited>MaxEntries){problem="Scan entry limit reached; not all files were inspected.";return;}
                     string relative=Path.GetRelativePath(root,path).Replace('\\','/');
+                    bool isDirectory=false;
+                    long size=0;
                     try
                     {
+                        var attributes=File.GetAttributes(path);
+                        isDirectory=(attributes&FileAttributes.Directory)!=0;
                         if(!seen.Add(relative))
                         {
                             results.RemoveAll(x=>x.Target.Equals(relative,StringComparison.OrdinalIgnoreCase)||x.Target.StartsWith(relative+"/",StringComparison.OrdinalIgnoreCase));
-                            results.Add(new(relative,0,null,false,"Ambiguous case-insensitive path."));
+                            results.Add(new(relative,0,null,false,"Ambiguous case-insensitive path.",isDirectory));
                             continue;
                         }
-                        var attributes=File.GetAttributes(path);
                         if((attributes&FileAttributes.ReparsePoint)!=0)
-                        {results.Add(new(relative,0,null,false,"Linked file or directory is excluded."));continue;}
-                        if((attributes&FileAttributes.Directory)!=0)
+                        {results.Add(new(relative,0,null,false,"Linked file or directory is excluded.",isDirectory));continue;}
+                        if(isDirectory)
                         {
-                            if(depth>=2){results.Add(new(relative+"/",0,null,false,"Nested directory exceeds portable depth."));continue;}
+                            if(depth>=2){results.Add(new(relative,0,null,false,"Nested directory not scanned: exceeds portable depth.",true));continue;}
                             Profiles.ValidateSettingsTarget(relative+"/Settings.json");
                             await Visit(Profiles.SafeLocalPath(root,relative),depth+1);
                             if(visited>MaxEntries)return;
                             continue;
                         }
+                        string safe=Profiles.SafeLocalPath(root,relative);
+                        size=new FileInfo(safe).Length;
                         Profiles.ValidateSettingsTarget(relative);
                         Profiles.Relative("settings/"+plugin.Id+"/"+relative);
-                        string safe=Profiles.SafeLocalPath(root,relative);
-                        long size=new FileInfo(safe).Length;
                         if(size>Profiles.MaxFile){results.Add(new(relative,size,null,false,"File exceeds the 2 MiB limit."));continue;}
                         if(readBudget+size>MaxScanBytes||readBudget>=MaxScanBytes)
                         {results.Add(new(relative,size,null,false,"Scan byte budget exhausted."));problem="Scan byte limit reached.";continue;}
@@ -100,11 +106,11 @@ public static class SettingsDiscovery
                         }
                         results.Add(new(relative,bytes.Length,hash,custom,null));
                     }
-                    catch(InvalidDataException ex){results.Add(new(relative,0,null,false,ex.Message));}
-                    catch(JsonException){results.Add(new(relative,0,null,false,"Not supported JSON configuration."));}
-                    catch(IOException){results.Add(new(relative,0,null,false,"File or directory could not be read."));}
-                    catch(UnauthorizedAccessException){results.Add(new(relative,0,null,false,"Access denied."));}
-                    catch(ArgumentException){results.Add(new(relative,0,null,false,"Invalid portable path."));}
+                    catch(InvalidDataException ex){results.Add(new(relative,size,null,false,ex.Message,isDirectory));}
+                    catch(JsonException){results.Add(new(relative,size,null,false,"Invalid or unsupported JSON configuration.",isDirectory));}
+                    catch(IOException){results.Add(new(relative,size,null,false,"File or directory could not be read.",isDirectory));}
+                    catch(UnauthorizedAccessException){results.Add(new(relative,size,null,false,"Access denied.",isDirectory));}
+                    catch(ArgumentException){results.Add(new(relative,size,null,false,"Invalid portable path.",isDirectory));}
                 }
             }
             await Visit(root,0);
@@ -115,6 +121,9 @@ public static class SettingsDiscovery
         catch(ArgumentException){problem="Invalid settings directory.";}
         return new(root,results.OrderBy(x=>x.Target,StringComparer.OrdinalIgnoreCase).ToArray(),problem);
     }
+
+    public static string DescribeSelection(SettingsCandidate file,bool selected,bool pluginIncluded=true) =>
+        !pluginIncluded?"Plugin not included":!file.Allowed?"Excluded":selected?"Included":"Not selected";
 
     public static string Mode(IEnumerable<SettingsCandidate> selected)
     {

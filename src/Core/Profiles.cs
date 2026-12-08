@@ -163,14 +163,23 @@ public static class Profiles
     public static void ValidateSettingsTarget(string target)
     {
         Relative(target);
-        // Only JSON configuration, not arbitrary binaries or scripts, and never manager state.
-        var parts = target.Split('/');
-        if (parts.Length > 3 || !target.EndsWith(".json",StringComparison.OrdinalIgnoreCase) ||
-            parts.Any(s => new[]{"token","credential","secret","password","cache","history","clipboard","archive","backup","journal","sources.json","profiles.json"}.Any(k => s.Contains(k,StringComparison.OrdinalIgnoreCase)) ||
-                s.Equals("logs",StringComparison.OrdinalIgnoreCase) || s.Equals("log",StringComparison.OrdinalIgnoreCase) ||
-                s.Equals("logs.json",StringComparison.OrdinalIgnoreCase) || s.Equals("log.json",StringComparison.OrdinalIgnoreCase) ||
-                s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("Unsafe or nonportable settings target.");
+        var parts=target.Split('/');
+        if(parts.Length>3)throw new InvalidDataException("Path exceeds the supported depth of two nested directories.");
+        // Preserve the portable allowlist, but explain exactly which rule excludes the entry.
+        if(parts.Any(s=>new[]{"token","credential","secret","password"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidDataException("Name suggests credentials or secrets; not exported.");
+        if(parts.Any(s=>new[]{"history","clipboard"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidDataException("Name suggests private history or clipboard data; not exported.");
+        if(parts.Any(s=>s.Contains("cache",StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Cache data is not portable.");
+        if(parts.Any(s=>new[]{"archive","backup","journal","sources.json","profiles.json"}.Any(k=>s.Contains(k,StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidDataException("Backup, archive or internal state is not portable.");
+        if(parts.Any(s=>s.Equals("logs",StringComparison.OrdinalIgnoreCase)||s.Equals("log",StringComparison.OrdinalIgnoreCase)||
+            s.Equals("logs.json",StringComparison.OrdinalIgnoreCase)||s.Equals("log.json",StringComparison.OrdinalIgnoreCase)||
+            s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Log data is not portable.");
+        if(!target.EndsWith(".json",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unsupported file format; only JSON configuration is portable.");
     }
     public static void ValidateSettingsBytes(byte[] data,string sha)
     {

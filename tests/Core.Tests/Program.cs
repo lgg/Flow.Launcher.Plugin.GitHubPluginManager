@@ -177,6 +177,20 @@ try
     var discovery=await SettingsDiscovery.ScanAsync(discoveryRoot,settingsProfile.Plugins[0],default);
     Check(discovery.Available==2&&discovery.Blocked==6&&discovery.Summary(0)=="Available (2) · 6 restricted","discover safe JSON and report restricted files");
     Check(discovery.Files.Single(f=>f.Target=="Settings.json").CustomAdapter,"recognized custom adapter including UTF-8 BOM");
+    Check(discovery.Files.Single(f=>f.Target=="credentials.json").Detail.Contains("credentials")&&
+        discovery.Files.Single(f=>f.Target=="History.json").Detail.Contains("history")&&
+        discovery.Files.Single(f=>f.Target=="plugin.dll").Detail.Contains("Unsupported file format")&&
+        discovery.Files.Single(f=>f.Target=="plugin.dll").Size>0,"excluded files retain individual policy reason and size");
+    Directory.CreateDirectory(Path.Combine(discoveryRoot,"cache"));
+    File.WriteAllText(Path.Combine(discoveryRoot,"cache","Settings.json"),"{}");
+    var directoryScan=await SettingsDiscovery.ScanAsync(discoveryRoot,settingsProfile.Plugins[0],default);
+    var excludedFolder=directoryScan.Files.Single(f=>f.IsDirectory);
+    Check(directoryScan.BlockedDirectories==1&&excludedFolder.DisplayTarget=="cache/"&&excludedFolder.Detail.Contains("Cache")&&
+        !directoryScan.Files.Any(f=>f.Target=="cache/Settings.json"),"excluded directory is counted once and not inspected");
+    var eligible=discovery.Files.First(f=>f.Allowed);
+    Check(SettingsDiscovery.DescribeSelection(eligible,false)=="Not selected"&&SettingsDiscovery.DescribeSelection(eligible,true)=="Included"&&
+        SettingsDiscovery.DescribeSelection(excludedFolder,true)=="Excluded"&&SettingsDiscovery.DescribeSelection(eligible,true,false)=="Plugin not included",
+        "file export statuses distinguish selection, restrictions and omitted plugins");
     Check(SettingsDiscovery.Mode(discovery.Files.Where(f=>f.Allowed))=="settings"&&
         SettingsDiscovery.Mode(discovery.Files.Where(f=>f.CustomAdapter))=="custom","auto adapter only when all selected files match");
     Check(discovery.Summary(1).StartsWith("Included (1/2)")&&discovery.Summary(2).StartsWith("Included (2/2)"),"included counts are distinct from available");

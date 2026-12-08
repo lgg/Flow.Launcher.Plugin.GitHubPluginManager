@@ -8,6 +8,38 @@
   <Style TargetType="DataGrid"><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Setter Property="RowBackground" Value="{DynamicResource Color01B}"/><Setter Property="AlternatingRowBackground" Value="{DynamicResource Color02B}"/><Setter Property="BorderBrush" Value="{DynamicResource Color14B}"/><Setter Property="GridLinesVisibility" Value="Horizontal"/><Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource Color14B}"/><Setter Property="RowHeaderWidth" Value="0"/></Style>
   <Style TargetType="DataGridColumnHeader"><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Setter Property="Background" Value="{DynamicResource Color02B}"/><Setter Property="Padding" Value="8,6"/></Style>
   <Style TargetType="DataGridCell"><Setter Property="Padding" Value="6"/><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource Color13B}"/></Trigger></Style.Triggers></Style>
+  <!-- Do not inherit Flow's tab header template (it can reference host-only icon fonts). -->
+  <Style TargetType="TabItem" x:Key="ProfileTab">
+   <Setter Property="OverridesDefaultStyle" Value="True"/>
+   <Setter Property="Foreground" Value="{DynamicResource Color05B}"/>
+   <Setter Property="Padding" Value="14,8"/>
+   <Setter Property="Margin" Value="0,0,4,0"/>
+   <Setter Property="Template">
+    <Setter.Value><ControlTemplate TargetType="TabItem">
+     <Border x:Name="HeaderSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+      <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HeaderSurface" Property="Background" Value="{DynamicResource ThemeHoverButton}"/></Trigger>
+      <Trigger Property="IsSelected" Value="True"><Setter TargetName="HeaderSurface" Property="Background" Value="{DynamicResource Color13B}"/><Setter TargetName="HeaderSurface" Property="BorderBrush" Value="{DynamicResource Color14B}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="HeaderSurface" Property="BorderBrush" Value="{DynamicResource Color05B}"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="HeaderSurface" Property="Opacity" Value="0.5"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="TabControl" x:Key="ProfileTabs">
+   <Setter Property="OverridesDefaultStyle" Value="True"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl">
+    <Grid KeyboardNavigation.TabNavigation="Local">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+     <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="0" Margin="0,0,0,6"/>
+     <Border Grid.Row="1" BorderBrush="{DynamicResource Color14B}" BorderThickness="1" CornerRadius="5">
+      <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+     </Border>
+    </Grid>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
  </UserControl.Resources>
  <Grid>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -15,8 +47,8 @@
    <TextBlock Text="Portable profiles" FontSize="20" FontWeight="SemiBold"/>
    <TextBlock Text="Move a Flow Launcher setup between devices. Review changes before applying them." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,5,0,0"/>
   </StackPanel>
-  <TabControl Grid.Row="1" x:Name="Views" Background="Transparent">
-   <TabItem Header="Import / compare">
+  <TabControl Grid.Row="1" x:Name="Views" Background="Transparent" Style="{StaticResource ProfileTabs}">
+   <TabItem Header="Import / compare" Style="{StaticResource ProfileTab}">
     <Grid Margin="12">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <StackPanel>
@@ -51,40 +83,58 @@
      </WrapPanel>
     </Grid>
    </TabItem>
-   <TabItem Header="Export">
+   <TabItem Header="Export" Style="{StaticResource ProfileTab}">
     <Grid Margin="12">
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <TextBlock Text="Settings are discovered automatically. Choose which plugins and settings files to include; nothing is selected for settings export until you approve it." TextWrapping="Wrap"/>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="3*"/><RowDefinition Height="Auto"/><RowDefinition Height="2*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <TextBlock Text="Select plugins and settings for a portable profile. Choose a plugin to see every discovered entry and its export status below." TextWrapping="Wrap"/>
      <DockPanel Grid.Row="1" Margin="0,8,0,8">
       <Button DockPanel.Dock="Right" Content="Read current setup" Click="ExportRefresh_Click"/>
       <TextBox x:Name="ExportName" Text="Flow Launcher setup" AutomationProperties.Name="Profile name"/>
      </DockPanel>
-     <DataGrid Grid.Row="2" x:Name="ExportRows" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="Export plugin selection">
+     <DataGrid Grid.Row="2" x:Name="ExportRows" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" HeadersVisibility="Column" Background="Transparent" AutomationProperties.Name="Export plugin selection">
       <DataGrid.Columns>
        <DataGridCheckBoxColumn Header="Include" Binding="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" Width="65"/>
-       <DataGridTextColumn Header="Plugin" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
-       <DataGridTextColumn Header="Source" Binding="{Binding Source}" IsReadOnly="True" Width="100"/>
-       <DataGridTextColumn Header="Settings" Binding="{Binding SettingsSummary}" IsReadOnly="True" Width="2*">
+       <DataGridTextColumn Header="Plugin" Binding="{Binding Name}" IsReadOnly="True" Width="2*"/>
+       <DataGridTextColumn Header="Source" Binding="{Binding Source}" IsReadOnly="True" Width="90"/>
+       <DataGridTextColumn Header="Settings selected / available" Binding="{Binding IncludedSummary}" IsReadOnly="True" Width="2*">
         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="ToolTip" Value="{Binding SettingsDetail}"/></Style></DataGridTextColumn.ElementStyle>
        </DataGridTextColumn>
+       <DataGridTextColumn Header="Excluded entries" Binding="{Binding ExcludedSummary}" IsReadOnly="True" Width="125"/>
       </DataGrid.Columns>
      </DataGrid>
-     <StackPanel Grid.Row="3" Margin="0,10,0,0">
-      <TextBlock Text="{Binding SelectedItem.SettingsDetail,ElementName=ExportRows}" TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,8"/>
+     <GridSplitter Grid.Row="3" Height="7" HorizontalAlignment="Stretch" VerticalAlignment="Center" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="{DynamicResource Color14B}" Margin="0,5" AutomationProperties.Name="Resize settings details"/>
+     <Grid Grid.Row="4">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <StackPanel Margin="0,0,0,6">
+       <TextBlock Text="{Binding SelectedItem.Name,ElementName=ExportRows,TargetNullValue='Select a plugin'}" FontWeight="SemiBold"/>
+       <TextBlock Text="{Binding SelectedItem.SettingsDetail,ElementName=ExportRows}" TextWrapping="Wrap" Foreground="{DynamicResource Color04B}"/>
+      </StackPanel>
+      <DataGrid Grid.Row="1" x:Name="ExportFileDetails" ItemsSource="{Binding SelectedItem.FileDetails,ElementName=ExportRows}" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" Background="Transparent" AutomationProperties.Name="Discovered files and export reasons">
+       <DataGrid.Columns>
+        <DataGridTextColumn Header="File / folder" Binding="{Binding Target}" Width="2*"/>
+        <DataGridTextColumn Header="Size" Binding="{Binding Size}" Width="75"/>
+        <DataGridTextColumn Header="Export status" Binding="{Binding Status}" Width="120"/>
+        <DataGridTextColumn Header="Reason / adapter" Binding="{Binding Reason}" Width="3*">
+         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="ToolTip" Value="{Binding Reason}"/></Style></DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+       </DataGrid.Columns>
+      </DataGrid>
+     </Grid>
+     <StackPanel Grid.Row="5" Margin="0,10,0,0">
       <WrapPanel>
        <Button Content="Include all available settings" Click="IncludeAllSettings_Click"/>
-       <Button Content="Choose settings files…" Click="SettingsFiles_Click"/>
+       <Button Content="Choose / inspect files…" Click="SettingsFiles_Click"/>
        <Button Content="Open settings folder" Click="OpenSettingsFolder_Click"/>
        <Button Content="Preview selected files…" Click="PreviewExportSettings_Click"/>
        <Button Content="Clear selected settings" Click="ClearSettings_Click"/>
        <Button Content="Clear all settings" Click="ClearAllSettings_Click"/>
-       <Button Content="Save profile…" Click="Export_Click"/>
+       <Button Content="Review and save…" Click="Export_Click"/>
       </WrapPanel>
+      <TextBlock Text="Excluded entries may be entire unscanned folders. JSON stores plugins and preferences; ZIP also stores selected settings. Review the export before saving." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}"/>
      </StackPanel>
-     <TextBlock Grid.Row="4" Margin="0,10,0,0" Text="JSON exports plugins and preferences; ZIP includes selected settings. Known adapters are detected automatically. Credentials, history, caches and unsupported files are excluded." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}"/>
     </Grid>
    </TabItem>
-   <TabItem Header="Saved profiles">
+   <TabItem Header="Saved profiles" Style="{StaticResource ProfileTab}">
     <Grid Margin="12">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <StackPanel>
