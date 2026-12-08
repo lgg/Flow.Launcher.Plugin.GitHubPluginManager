@@ -17,7 +17,7 @@ public static class Repositories
             if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
                 !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || !uri.IsDefaultPort ||
                 uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
-                throw new FormatException("Enter a public GitHub repository URL or owner/repo.");
+                throw new FormatException("Enter a GitHub repository URL or owner/repo.");
             // Reject dot segments before URI normalization can silently change the repository.
             var rawPath = value[(value.IndexOf("://", StringComparison.Ordinal) + 3)..];
             if (rawPath.Split('/').Any(s => s is "." or "..")) throw new FormatException("Invalid repository path.");
@@ -55,7 +55,8 @@ public sealed record Asset(
     [property: JsonPropertyName("browser_download_url")] string DownloadUrl,
     [property: JsonPropertyName("size")] long Size,
     [property: JsonPropertyName("digest")] string? Digest,
-    [property: JsonPropertyName("state")] string? State);
+    [property: JsonPropertyName("state")] string? State,
+    [property: JsonPropertyName("id")] long Id = 0);
 
 public sealed record Release(
     [property: JsonPropertyName("tag_name")] string Tag,

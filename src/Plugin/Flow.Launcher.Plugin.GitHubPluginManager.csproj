@@ -4,11 +4,12 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <AssemblyName>Flow.Launcher.Plugin.GitHubPluginManager</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Flow.Launcher.Plugin" Version="5.2.0" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
     <ProjectReference Include="../Core/Core.csproj" />
     <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Images/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

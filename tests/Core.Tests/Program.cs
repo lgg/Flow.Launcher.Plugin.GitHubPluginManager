@@ -203,6 +203,74 @@ try
         Check((await client.LatestAsync(source with { AssetPattern = "^a\\.zip$" },"X64",false,default))?.Assets.Single().Name == "a.zip","cache isolated by filter");
         Check(pages == 4,"changed selection has separate cache entry");
     }
+    const string fakeToken = "github_pat_fixture_read_only_123456";
+    const string anotherToken = "github_pat_fixture_other_123456";
+    int privateCalls = 0, assetCalls = 0, cdnCalls = 0;
+    var privateAsset = downloadAsset with { Id = 42, DownloadUrl = "https://github.com/owner/private/releases/download/v1/test.zip" };
+    var privateSource = new Source("owner/private");
+    using (var client = new GitHubClient(new FakeHandler(req =>
+    {
+        var uri = req.RequestUri!;
+        if (uri.Host == "release-assets.githubusercontent.com")
+        {
+            cdnCalls++;
+            Check(req.Headers.Authorization == null,"signed asset CDN does not receive token");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+        }
+        Check(uri.Host == "api.github.com","authenticated traffic uses GitHub API");
+        if (uri.AbsolutePath == "/user")
+        {
+            Check(req.Headers.Authorization?.Parameter == fakeToken,"candidate token verified without changing active token");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"login\":\"fixture-user\"}") };
+        }
+        if (uri.AbsolutePath.EndsWith("/assets/42",StringComparison.Ordinal))
+        {
+            assetCalls++;
+            Check(req.Headers.Authorization?.Parameter == fakeToken,"private asset API uses bearer");
+            Check(req.Headers.Accept.Any(x => x.MediaType == "application/octet-stream"),"binary accept header");
+            return new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://release-assets.githubusercontent.com/signed") } };
+        }
+        privateCalls++;
+        if (req.Headers.Authorization?.Parameter != fakeToken) return new HttpResponseMessage(HttpStatusCode.NotFound);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new[]{R("v1.2.3",false,3,privateAsset)})) };
+    })))
+    {
+        Check(await client.TestTokenAsync(fakeToken,default) == "fixture-user" && !client.HasToken,"verify candidate before saving");
+        client.SetToken(fakeToken);
+        Check(client.HasToken,"token enabled");
+        var selected = await client.LatestAsync(privateSource,"X64",false,default);
+        Check(selected?.Assets.Single().Id == 42,"private API asset ID deserializes");
+        await client.LatestAsync(privateSource,"X64",false,default);
+        Check(privateCalls == 1,"authenticated release cache");
+        await client.DownloadAsync(privateSource,privateAsset,PathFor("private.zip"),default);
+        Check(assetCalls == 1 && cdnCalls == 1 && File.ReadAllBytes(PathFor("private.zip")).SequenceEqual(bytes),"private signed download and integrity");
+        await RejectAsync(() => client.DownloadAsync(privateSource,privateAsset with { Id = 0 },PathFor("no-asset-id.zip"),default),"missing API asset ID fails closed");
+        client.SetToken(anotherToken);
+        await RejectAsync(() => client.LatestAsync(privateSource,"X64",false,default),"changed token does not reuse private metadata");
+        client.SetToken(null);
+        Check(!client.HasToken,"token removed");
+        await RejectAsync(() => client.LatestAsync(privateSource,"X64",false,default),"anonymous mode does not reuse private metadata");
+        Reject(() => client.SetToken("bad token\nheader"),"reject malformed token");
+    }
+    using (var client = new GitHubClient(new FakeHandler(req =>
+    {
+        Check(req.RequestUri!.Host == "api.github.com","unexpected redirect rejected before request");
+        return new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://evil.example/asset") } };
+    })))
+    {
+        client.SetToken(fakeToken);
+        await RejectAsync(() => client.DownloadAsync(privateSource,privateAsset,PathFor("private-redirect.zip"),default),"private asset redirect host allowlist");
+    }
+    using (var client = new GitHubClient(new FakeHandler(req =>
+    {
+        Check(req.Headers.Authorization?.Parameter == fakeToken,"direct binary API authorization");
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+    })))
+    {
+        client.SetToken(fakeToken);
+        await client.DownloadAsync(privateSource,privateAsset,PathFor("private-direct.zip"),default);
+        Check(File.ReadAllBytes(PathFor("private-direct.zip")).SequenceEqual(bytes),"API can return binary without redirect");
+    }
     Console.WriteLine($"Passed {assertions} assertions: repository validation, release selection, ZIP safety, backup, persistence and HTTP.");
 }
 finally { Directory.Delete(sandbox, true); }

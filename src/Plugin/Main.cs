@@ -1,10 +1,11 @@
 using Flow.Launcher.Plugin;
 using GitHubPluginManager.Core;
 using System.Threading;
+using System.Windows.Controls;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
-public sealed class Main : IAsyncPlugin, IDisposable
+public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
 {
     private const string Icon = "Images/icon.png";
     private PluginInitContext context = null!;
@@ -21,6 +22,9 @@ public sealed class Main : IAsyncPlugin, IDisposable
         }
         return Task.CompletedTask;
     }
+
+    public Control CreateSettingPanel() => manager != null ? new SettingsPanel(manager, context.API) :
+        new UserControl { Content = new TextBlock { Text = startupError ?? "Plugin is not initialized.", TextWrapping = System.Windows.TextWrapping.Wrap } };
 
     public void Dispose() => manager?.StopWatch();
 
@@ -51,6 +55,9 @@ public sealed class Main : IAsyncPlugin, IDisposable
                     return [Run("Track " + repo, "Trust this source for future explicit installs and updates. No code is installed now.", () => manager.Add(repo))];
                 case "list":
                     return ListSources(keyword, string.Join(" ", words.Skip(1)));
+                case "self":
+                    if (arg.Length != 0) return [Info("Unexpected arguments", "Use ghpm self.")];
+                    return [Run("Check and update GitHub Plugin Manager", "Installed " + manager.CurrentVersion + " · official GitHub source", manager.UpdateSelf)];
                 case "updates":
                     return await Updates(keyword, false, token);
                 case "check":
@@ -127,8 +134,9 @@ public sealed class Main : IAsyncPlugin, IDisposable
     {
         var rows = new (string Command, string Title, string Description)[]
         {
-            ("add ", "Add repository", "Track a public GitHub repository."),
+            ("add ", "Add repository", "Track a public or authorized private GitHub repository."),
             ("list", "Tracked sources", "Browse tracked repositories and manage their settings."),
+            ("self", "Update GitHub Plugin Manager", "Check and install a newer version of this manager."),
             ("updates", "Available updates", "Check releases using the five-minute cache."),
             ("check", "Refresh releases", "Force a fresh check for every tracked source."),
             ("update all", "Update all", "Prepare unambiguous newer packages, then restart once."),
@@ -247,7 +255,7 @@ public sealed class Main : IAsyncPlugin, IDisposable
             if (source.Backup != null) results.Add(Navigate(keyword, "Rollback", "Saved version " + source.Backup.Version, "rollback " + repo));
             results.Add(Navigate(keyword, "Prerelease channel", source.Prerelease ? "Enabled" : "Stable only", "prerelease " + repo));
             results.Add(Navigate(keyword, "Asset filter", source.AssetPattern ?? "All compatible ZIPs", "asset " + repo + " "));
-            results.Add(Navigate(keyword, "Untrack repository", "Do not uninstall", "remove " + repo));
+            if (repo != Manager.SelfRepo) results.Add(Navigate(keyword, "Untrack repository", "Do not uninstall", "remove " + repo));
         }
         return results;
     }

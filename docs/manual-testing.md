@@ -14,3 +14,8 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - Verify native store updates can still be offered for the same ID and the manager does not alter native update settings.
 - Try updating multiple disposable tracked plugins and verify that the manager prompts once to restart. Self-update should be applied last.
 - Test on a portable Flow profile; confirm paths and archives are under the actual profile, not a hardcoded AppData path.
+
+- On a fresh profile verify the manager's own repository appears immediately under ghpm list. Test ghpm self against a newer released version and restart; verify token and source settings remain intact.
+- In Flow settings, switch light → dark → light while the settings panel is open. Inspect text, masked input, caret, buttons, focus indicators, hover/disabled state and high-DPI layout.
+- Use a dedicated test PAT with Contents: Read for a disposable private repository. Verify and save, install a release ZIP, update it, restart and verify the token remains configured. Remove the token and confirm private release checks fail without reusing cached results.
+- Test invalid/expired tokens, missing repository permissions and organization approval. Verify the previous credential remains saved on failed verification and no token appears in messages, logs or sources.json.

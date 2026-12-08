@@ -1,12 +1,13 @@
 # Usage guide
 
-The default action keyword is `ghpm`. You can change it in Flow Launcher settings. Repository URLs must refer to public GitHub repositories, not individual files or release pages.
+The default action keyword is `ghpm`. You can change it in Flow Launcher settings. Repository URLs must refer to GitHub repositories, not individual files or release pages.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | ghpm | Command menu |
+| ghpm self | Check and install a newer version of GitHub Plugin Manager itself |
 | ghpm add owner/repo | Track a repository, without installing code |
 | ghpm list [search] | List sources and installed versions |
 | ghpm source owner/repo | Inspect latest matching release, choose ZIP, manage source |
@@ -31,6 +32,18 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 
 Example asset filter: **^Window[ ._-]Manager-.*\.zip$**. With multiple matching ZIPs, manual selection is available; batch updates skip ambiguous assets instead of guessing. Draft releases, incompatible explicit OS/architecture markers, oversized ZIPs and prerelease tags (unless opted in) are excluded. The scan covers up to 90 recent releases and returns the newest published release matching the filter.
 
+## GitHub authentication
+
+In Flow Launcher Settings → Plugins → GitHub Plugin Manager, enter a personal access token in the masked field and choose Verify and save. The account is verified through the GitHub API before replacing the current credential. The stored token is not displayed again. Remove token returns the manager to anonymous access and clears cached authenticated release selections.
+
+Use a fine-grained PAT restricted to the required repositories with Contents: Read (Metadata is included by GitHub). For a classic PAT, private repositories generally require the broad repo scope; prefer fine-grained tokens. Organization rules, SSO and approvals may limit access. A valid account token does not guarantee access to every repository.
+
+The manager uses the asset ID and application/octet-stream for authenticated release downloads. It supports both direct binary responses and signed redirects. Authorization is sent only to api.github.com, never to the asset CDN. The token is stored separately from sources.json, encrypted with Windows DPAPI CurrentUser. It cannot be decrypted by another Windows account; re-enter it after moving profiles if needed. Other programs running as your Windows account may be able to access it. Revoke a compromised token in GitHub settings. Backups of private plugin binaries are ordinary local ZIPs, not encrypted archives.
+
+## Self-update
+
+The official manager source is registered automatically on first startup and after upgrading from older versions. It cannot be untracked or replaced by another repository sharing its ID. Run ghpm self, use the settings button, or include it in ghpm update all. Normal updates use Flow's native installer, preserve data and require a restart. No code is installed without explicit approval of an update action. Self-downgrade is not supported while the manager is running; its backup can be used manually.
+
 ## Forks and recovery
 
 A source is pinned to the ID read from its selected package. If the ID is already bound to another source, untrack the old source first. A newer fork build can replace the installed plugin through the normal update API. If the installed version is equal or newer, selecting an unbound source merely binds it without replacing the installed build. To actually install that equal/older fork, explicitly use **ghpm replace owner/repo**.
@@ -50,8 +63,8 @@ A normal update uses the host's supported update API and leaves the plugin's sep
 ## Security and limitations
 
 - Only explicit actions install or modify plugins. Automatic notifications are off by default; enabling them never installs code.
-- Public GitHub repositories only. No account token is required or stored. GitHub's unauthenticated API rate limit applies; HTTP failures are surfaced separately from no releases.
-- Downloads are restricted to the selected repository's GitHub Release URLs and GitHub's release asset hosts. Size and published SHA-256 digest are verified when a digest is provided. A digest is not a signature or proof that the publisher is trustworthy.
+- Public repositories work anonymously. Private repositories require a PAT with appropriate access; authenticated requests use GitHub's applicable rate limits. HTTP failures are surfaced separately from no releases.
+- Downloads are restricted to the selected repository's GitHub Release URLs, its authenticated asset API, and GitHub's release asset hosts. Size and published SHA-256 digest are verified when a digest is provided. A digest is not a signature or proof that the publisher is trustworthy.
 - ZIPs are validated and normalized before passing them to Flow: one manifest, safe paths, no traversal/links/device names/duplicate entries, bounded expanded bytes, expected plugin executable and icon, numeric manifest version and stable ID. A single wrapper folder is accepted.
 - The manager never edits loaded plugin DLLs, never manages built-in plugins, refuses target-folder collisions and redirected user plugin directories, and refuses duplicate bindings.
 - Plugin code is trusted only by the user. Inspect the repository, release and manifest before approving it. Backups protect binary files; they are not a full system snapshot.

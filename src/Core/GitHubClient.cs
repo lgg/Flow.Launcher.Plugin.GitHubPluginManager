@@ -8,13 +8,46 @@ namespace GitHubPluginManager.Core;
 public sealed class GitHubClient : IDisposable
 {
     private readonly HttpClient http;
-    private readonly ConcurrentDictionary<(string Repo, bool Prerelease, string Pattern, string Architecture), (DateTimeOffset At, Selection? Value)> cache = new();
+    private sealed record Credentials(string? Token, long Generation);
+    private Credentials credentials = new(null, 0);
+    public bool HasToken => Volatile.Read(ref credentials).Token != null;
+
+    public static string ValidateToken(string token)
+    {
+        token = token.Trim();
+        if (token.Length is < 16 or > 1024 || token.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_'))
+            throw new FormatException("Enter a GitHub personal access token without spaces.");
+        return token;
+    }
+
+    public void SetToken(string? token)
+    {
+        if (token != null) token = ValidateToken(token);
+        var previous = Volatile.Read(ref credentials);
+        Interlocked.Exchange(ref credentials, new Credentials(token, previous.Generation + 1));
+        cache.Clear();
+    }
+
+    public async Task<string> TestTokenAsync(string token, CancellationToken cancellationToken)
+    {
+        token = ValidateToken(token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await GetAsync(new Uri("https://api.github.com/user"), false, token, timeout.Token);
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+        using var buffer = new MemoryStream();
+        await CopyBoundedAsync(stream, buffer, 1024 * 1024, timeout.Token);
+        buffer.Position = 0;
+        using var document = await JsonDocument.ParseAsync(buffer, cancellationToken: timeout.Token);
+        return document.RootElement.TryGetProperty("login", out var login) && login.GetString() is { Length: > 0 } name
+            ? name : throw new InvalidDataException("GitHub did not return an authenticated account.");
+    }
+    private readonly ConcurrentDictionary<(string Repo, bool Prerelease, string Pattern, string Architecture, long Generation), (DateTimeOffset At, Selection? Value)> cache = new();
     public GitHubClient(HttpMessageHandler? handler = null)
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(60) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.0");
-        http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.2");
     }
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)
@@ -22,7 +55,8 @@ public sealed class GitHubClient : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         token = timeout.Token;
-        var key = (source.Repo, source.Prerelease, source.AssetPattern ?? "", architecture);
+        var auth = Volatile.Read(ref credentials);
+        var key = (source.Repo, source.Prerelease, source.AssetPattern ?? "", architecture, auth.Generation);
         if (!refresh && cache.TryGetValue(key, out var entry) &&
             DateTimeOffset.UtcNow - entry.At < TimeSpan.FromMinutes(5))
             return entry.Value;
@@ -31,7 +65,7 @@ public sealed class GitHubClient : IDisposable
         for (int page = 1; page <= 3; page++)
         {
             var url = new Uri($"https://api.github.com/repos/{Repositories.Parse(source.Repo)}/releases?per_page=30&page={page}");
-            using var response = await GetAsync(url, false, token);
+            using var response = await GetAsync(url, false, auth.Token, token);
             await using var stream = await response.Content.ReadAsStreamAsync(token);
             using var buffer = new MemoryStream();
             await CopyBoundedAsync(stream, buffer, 8L * 1024 * 1024, token);
@@ -42,6 +76,7 @@ public sealed class GitHubClient : IDisposable
             if (releases.Count < 30) break;
         }
         var result = Releases.Select(all, source, architecture);
+        if (Volatile.Read(ref credentials) != auth) throw new InvalidOperationException("GitHub authorization changed. Check releases again.");
         cache[key] = (DateTimeOffset.UtcNow, result);
         return result;
     }
@@ -61,7 +96,12 @@ public sealed class GitHubClient : IDisposable
             !url.AbsolutePath.StartsWith("/" + Repositories.Parse(repo) + "/releases/download/", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Asset URL does not belong to the tracked GitHub repository.");
         if (asset.Size <= 0 || asset.Size > Releases.MaxArchiveBytes) throw new InvalidDataException("Invalid ZIP size.");
-        using var response = await GetAsync(url, true, token);
+        var auth = Volatile.Read(ref credentials);
+        if (auth.Token != null && asset.Id <= 0)
+            throw new InvalidDataException("Authenticated downloads require a GitHub release asset ID. Refresh releases.");
+        var requestUri = auth.Token == null ? url :
+            new Uri($"https://api.github.com/repos/{Repositories.Parse(repo)}/releases/assets/{asset.Id}");
+        using var response = await GetAsync(requestUri, true, auth.Token, token);
         if (response.Content.Headers.ContentLength is long length && length != asset.Size)
             throw new InvalidDataException("Download length differs from GitHub metadata.");
         await using var source = await response.Content.ReadAsStreamAsync(token);
@@ -89,21 +129,36 @@ public sealed class GitHubClient : IDisposable
         }
     }
 
-    private async Task<HttpResponseMessage> GetAsync(Uri uri, bool download, CancellationToken token)
+    private async Task<HttpResponseMessage> GetAsync(Uri uri, bool download, string? credential, CancellationToken token)
     {
         for (int i = 0; i < 6; i++)
         {
             if (!uri.IsAbsoluteUri || uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
-                !(download ? uri.Host is "github.com" or "release-assets.githubusercontent.com" or "objects.githubusercontent.com" or "github-releases.githubusercontent.com"
+                !(download ? uri.Host is "api.github.com" or "github.com" or "release-assets.githubusercontent.com" or "objects.githubusercontent.com" or "github-releases.githubusercontent.com"
                            : uri.Host == "api.github.com"))
                 throw new InvalidDataException("Unexpected GitHub redirect host.");
-            var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            // Credentials are scoped to GitHub's API. Signed CDN URLs never receive them.
+            if (uri.Host == "api.github.com")
+            {
+                if (credential != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(download ? "application/octet-stream" : "application/vnd.github+json"));
+                request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+            }
+            else request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
+            HttpResponseMessage response;
+            try { response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token); }
+            catch (HttpRequestException) { throw new HttpRequestException("GitHub network request failed. Check your connection."); }
             if ((int)response.StatusCode is >= 300 and < 400)
             {
                 var location = response.Headers.Location;
                 response.Dispose();
                 if (location == null) throw new HttpRequestException("GitHub redirect has no destination.");
-                uri = new Uri(uri, location);
+                var next = new Uri(uri, location);
+                // Do not reattach the token after a redirect has left the API origin.
+                if (next.Host == "api.github.com" && uri.Host != "api.github.com")
+                    throw new InvalidDataException("Unexpected redirect back to GitHub API.");
+                uri = next;
                 continue;
             }
             if (response.IsSuccessStatusCode) return response;
@@ -112,6 +167,9 @@ public sealed class GitHubClient : IDisposable
             response.Dispose();
             if (status == HttpStatusCode.TooManyRequests || exhausted)
                 throw new HttpRequestException("GitHub API rate limit reached. Try again after the rate limit resets.");
+            if (status == HttpStatusCode.Unauthorized) throw new HttpRequestException("GitHub rejected the token. Check or replace it in plugin settings.");
+            if (status == HttpStatusCode.NotFound || status == HttpStatusCode.Forbidden)
+                throw new HttpRequestException($"GitHub returned HTTP {(int)status}. Check repository access, token Contents: Read permission and organization approval.");
             throw new HttpRequestException($"GitHub returned HTTP {(int)status} ({status}). Check the repository and network.");
         }
         throw new HttpRequestException("Too many GitHub redirects.");

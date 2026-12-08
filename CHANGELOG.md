@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- Register the manager's own official repository on startup; support direct self-update from settings, ghpm self and batch updates.
+- Add native WPF settings with dynamic Flow Launcher theme resources, masked PAT input and verification/removal actions.
+- Store GitHub PATs separately with Windows DPAPI current-user encryption.
+- Support private releases through authenticated asset API downloads and strip authorization on CDN redirects.
+- Isolate release caches across credential changes and improve permission error messages.
+- Add regression coverage for credential lifecycle, private assets, redirect safety, self-update and settings theme resources.
+
 ## 1.1.0
 
 - Correct release pagination and isolate cached selections by release channel, architecture and asset filter.

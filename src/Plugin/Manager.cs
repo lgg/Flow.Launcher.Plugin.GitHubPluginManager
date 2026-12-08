@@ -10,7 +10,13 @@ namespace Flow.Launcher.Plugin.GitHubPluginManager;
 internal sealed class Manager
 {
     private readonly IPublicAPI api;
+    internal const string SelfRepo = "lgg/flow.launcher.plugin.githubpluginmanager";
+    internal const string SelfId = "a4e7fc5e-4058-4db4-b0c8-61a7b3493f25";
     private readonly string ownId;
+    private readonly TokenVault vault;
+    internal string? CredentialError { get; private set; }
+    internal string CurrentVersion { get; }
+    internal bool HasToken => GitHub.HasToken;
     private readonly string archiveRoot;
     private readonly string pluginRoot;
     internal StateStore Store { get; }
@@ -36,6 +42,7 @@ internal sealed class Manager
     {
         api = context.API;
         ownId = context.CurrentPluginMetadata.ID;
+        CurrentVersion = context.CurrentPluginMetadata.Version;
         string data = context.CurrentPluginMetadata.PluginSettingsDirectoryPath;
         if (string.IsNullOrWhiteSpace(data)) throw new InvalidOperationException("Flow did not supply the plugin settings directory.");
         Store = new StateStore(data);
@@ -46,6 +53,72 @@ internal sealed class Manager
         pluginRoot = Path.GetFullPath(Path.Combine(api.GetDataDirectory(), "Plugins"));
         ownsGitHub = gitHub == null;
         GitHub = gitHub ?? new GitHubClient();
+        vault = new TokenVault(data);
+        try { var saved = vault.Read(); if (saved != null) GitHub.SetToken(saved); }
+        catch (Exception) { CredentialError = "The saved GitHub token could not be decrypted. Replace or remove it in plugin settings."; }
+        RegisterSelf();
+    }
+
+    private void RegisterSelf()
+    {
+        if (!string.Equals(ownId, SelfId, StringComparison.OrdinalIgnoreCase)) return;
+        // The manager's own ID is always pinned to its official release source.
+        var existing = Store.Find(SelfRepo);
+        var other = Store.Snapshot().FirstOrDefault(s => s.Repo != SelfRepo &&
+            string.Equals(s.PluginId, ownId, StringComparison.OrdinalIgnoreCase));
+        if (other != null)
+        {
+            // Preserve a previously tracked fork as an unbound source; never inherit its archives.
+            if (other.Pending != null) throw new InvalidOperationException("Resolve the manager's old pending source before self-registration.");
+            Store.Put(other with { PluginId = null, Name = null, Backup = null });
+        }
+        if (existing == null || existing.PluginId != ownId)
+            Store.Put(new Source(SelfRepo, ownId, "GitHub Plugin Manager"));
+    }
+
+    internal async Task<string> SaveToken(string value, CancellationToken token)
+    {
+        if (!await mutations.WaitAsync(0, token)) throw new InvalidOperationException("Another plugin operation is in progress.");
+        try
+        {
+            if (Volatile.Read(ref stopped) != 0) throw new InvalidOperationException("Plugin is shutting down.");
+            value = GitHubClient.ValidateToken(value);
+            string account = await GitHub.TestTokenAsync(value, token);
+            token.ThrowIfCancellationRequested();
+            vault.Save(value);
+            GitHub.SetToken(value);
+            CredentialError = null;
+            return account;
+        }
+        finally { mutations.Release(); }
+    }
+
+    internal async Task ClearToken()
+    {
+        if (!await mutations.WaitAsync(0)) throw new InvalidOperationException("Another plugin operation is in progress.");
+        try
+        {
+            if (Volatile.Read(ref stopped) != 0) throw new InvalidOperationException("Plugin is shutting down.");
+            vault.Clear();
+            GitHub.SetToken(null);
+            CredentialError = null;
+        }
+        finally { mutations.Release(); }
+    }
+
+    internal async Task UpdateSelf()
+    {
+        if (Modified(ownId)) throw new InvalidOperationException("Restart Flow Launcher to finish the pending self-update.");
+        var source = Require(SelfRepo);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var selected = await Latest(source, true, timeout.Token);
+        if (selected == null || selected.Assets.Count != 1)
+            throw new InvalidOperationException("No unambiguous manager release ZIP found.");
+        var current = Versions.Parse(CurrentVersion);
+        var target = Versions.Parse(selected.Release.Tag, true);
+        if (target == null || current == null) throw new InvalidOperationException("Unable to compare manager release versions.");
+        if (target <= current) { api.ShowMsg("GitHub Plugin Manager", "You already have the latest matching version (" + CurrentVersion + ")."); return; }
+        await Apply(SelfRepo, selected.Release, selected.Assets[0], false);
     }
 
     internal string Archives => archiveRoot;
@@ -161,6 +234,7 @@ internal sealed class Manager
     internal Task Remove(string repo)
     {
         var source = Require(repo);
+        if (repo == SelfRepo) throw new InvalidOperationException("The manager's own release source is built in and cannot be removed.");
         EnsureNotPending(source);
         Store.Remove(repo);
         GitHub.Invalidate(repo);
@@ -187,6 +261,8 @@ internal sealed class Manager
             var manifest = await Task.Run(() => Packages.Normalize(raw, normalized));
             ValidateIdentity(source, manifest);
             var existing = Installed(manifest.ID);
+            if (string.Equals(manifest.ID, ownId, StringComparison.OrdinalIgnoreCase) && existing == null)
+                throw new InvalidOperationException("The running manager is not registered in Flow's loaded plugins. Restart Flow before updating it.");
             if (source.PluginId == null || replace)
             {
                 string detail = $"{repo}\n{asset.Name}\nPlugin: {manifest.Name} {manifest.Version}\nID: {manifest.ID}\n" +
@@ -412,6 +488,8 @@ internal sealed class Manager
 
     private void ValidateIdentity(Source source, Manifest manifest)
     {
+        if (string.Equals(manifest.ID, ownId, StringComparison.OrdinalIgnoreCase) && source.Repo != SelfRepo)
+            throw new InvalidOperationException("The manager can only update itself from its official repository.");
         if (BuiltInIds.Contains(manifest.ID)) throw new InvalidOperationException("Built-in Flow Launcher plugins cannot be managed here.");
         if (source.PluginId != null && !string.Equals(source.PluginId, manifest.ID, StringComparison.Ordinal))
             throw new InvalidDataException("Package ID differs from the pinned plugin ID. No files were installed.");

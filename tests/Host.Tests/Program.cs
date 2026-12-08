@@ -27,9 +27,12 @@ using var github = new GitHubClient(new FakeHttp(request =>
     string url = request.RequestUri!.AbsoluteUri;
     if (request.RequestUri.Host == "api.github.com")
     {
-        string name = request.RequestUri.AbsolutePath.Split('/')[3];
+        var segments = request.RequestUri.AbsolutePath.Split('/');
+        if (request.RequestUri.AbsolutePath == "/user")
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"login\":\"fixture-user\"}") };
+        string source = segments[2] + "/" + segments[3];
         return new HttpResponseMessage(HttpStatusCode.OK)
-        { Content = new StringContent(JsonSerializer.Serialize(new[]{releases["owner/" + name]})) };
+        { Content = new StringContent(JsonSerializer.Serialize(new[]{releases[source]})) };
     }
     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(downloads[url]) };
 }));
@@ -80,6 +83,8 @@ async Task Reject(Func<Task> work, string message)
 
 try
 {
+    Check(manager.Require(Manager.SelfRepo).PluginId == Manager.SelfId,"self source registered without manual add");
+    await Reject(() => manager.Remove(Manager.SelfRepo),"self source cannot be untracked");
     var v1 = Publish(repo,"1.0.0",id);
     await manager.Add(repo);
     flow.Consent = false;
@@ -151,6 +156,59 @@ try
     flow.Restart();
     Check(manager.Installed(id)?.Version == "3.0.0","batch update loaded");
     Check(File.ReadAllText(data) == "preserve","separate data retained in all operations");
+    // Simulate the manager's first installed version in Flow, then exercise its actual self-update path.
+    var selfOld = Publish(Manager.SelfRepo,"1.0.0",Manager.SelfId,"GitHub Plugin Manager");
+    string selfZip = Path.Combine(profile,"self-old.zip");
+    File.WriteAllBytes(selfZip,downloads[selfOld.Asset.DownloadUrl]);
+    Check(api.InstallPlugin(new UserPlugin { ID = Manager.SelfId, Name = "GitHub Plugin Manager", Version = "1.0.0" },selfZip),"fixture self install");
+    flow.Restart();
+    var selfNew = Publish(Manager.SelfRepo,"1.2.0",Manager.SelfId,"GitHub Plugin Manager");
+    await manager.UpdateSelf();
+    Check(flow.Modified.Contains(Manager.SelfId),"self update prepared through host update API");
+    Check(manager.Require(Manager.SelfRepo).Backup?.Version == "1.0.0","self update keeps rollback ZIP");
+    flow.Restart();
+    Check(manager.Installed(Manager.SelfId)?.Version == "1.2.0","self update loads newer version");
+
+    const string token = "github_pat_fixture_local_encryption_123456";
+    Check(await manager.SaveToken(token,default) == "fixture-user","verify and save PAT");
+    string tokenFile = Path.Combine(profile,"Settings","github-token.dpapi");
+    Check(File.Exists(tokenFile) && !Encoding.UTF8.GetString(File.ReadAllBytes(tokenFile)).Contains(token),"token not stored as plaintext");
+    var vault = new TokenVault(Path.Combine(profile,"Settings"));
+    Check(vault.Read() == token,"DPAPI current-user round trip");
+    Check(!File.ReadAllText(Path.Combine(profile,"Settings","sources.json")).Contains(token),"token not in source JSON");
+    manager = new Manager(context,github);
+    Check(manager.HasToken,"token loaded after restart");
+    await manager.ClearToken();
+    Check(!manager.HasToken && !File.Exists(tokenFile),"token removed from memory and disk");
+
+    // WPF controls require STA. Exercise the real compiled XAML and dynamic resources.
+    Exception? themeError = null;
+    var sta = new Thread(() =>
+    {
+        try
+        {
+            var panel = new SettingsPanel(manager,api);
+            var password = (System.Windows.Controls.PasswordBox)panel.FindName("TokenInput");
+            var status = (System.Windows.Controls.TextBlock)panel.FindName("AuthStatus");
+            foreach (bool dark in new[] { false, true })
+            {
+                var foreground = dark ? System.Windows.Media.Brushes.White : System.Windows.Media.Brushes.Black;
+                var background = dark ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.White;
+                panel.Resources["Color05B"] = foreground;
+                panel.Resources["Color04B"] = foreground;
+                panel.Resources["Color02B"] = background;
+                panel.Resources["Color14B"] = foreground;
+                Check(Equals(password.Foreground,foreground) && Equals(password.Background,background),"password field tracks dynamic theme resources");
+                Check(Equals(panel.Foreground,foreground) && Equals(password.CaretBrush,foreground),"theme text and caret contrast");
+                Check(status.Text.Contains("Not signed in"),"settings status is visible without revealing credentials");
+            }
+        }
+        catch (Exception ex) { themeError = ex; }
+    });
+    sta.SetApartmentState(ApartmentState.STA);
+    sta.Start();
+    sta.Join();
+    if (themeError != null) throw new Exception("Settings panel theme test failed",themeError);
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
 }
 finally { Directory.Delete(profile,true); }

@@ -27,11 +27,14 @@
 
 | | |
 | --- | --- |
-| **Direct GitHub sources** | Track public repositories by URL or `owner/repo`, independently of the official store. |
+| **Direct GitHub sources** | Track public and authorized private repositories by URL or `owner/repo`, independently of the official store. |
 | **Updates in Flow Launcher** | Check release tags, choose compatible ZIPs and update tracked plugins individually or in a batch. |
 | **Fork support** | Bind a source to the plugin's actual ID, including an explicit replacement with an equal-version fork. |
 | **Release channels** | Stable by default, optional prereleases, architecture filtering and custom filename regexes. |
 | **Backups and recovery** | Save the installed package before updates; restore the previous package or recover an interrupted replacement. |
+| **Self-update** | The manager automatically tracks its own releases after installation; update it from its settings or with `ghpm self`. |
+| **GitHub authentication** | Use an encrypted personal access token for private releases and authenticated API requests. |
+| **Native settings** | Configure authentication and updates in Flow Launcher with its light and dark themes. |
 | **Optional notifications** | Check for updates periodically while Flow is running. Nothing is installed automatically. |
 | **Package validation** | Verify release size and available SHA-256 digests, validate archive paths and plugin metadata before installation. |
 
@@ -43,13 +46,19 @@
 2. Open Flow Launcher and enter `pm install` followed by the ZIP's local path.
 3. Select the install result and restart Flow Launcher when prompted.
 
-Already installed? Use `pm update` with the new ZIP, or track this repository in GitHub Plugin Manager itself.
+Already installed? Use `pm update` with the new ZIP. From version 1.2.0 onward the manager registers its own source automatically: use `ghpm self` or the **Check and update manager** button in its settings.
 
 You can also install with the direct release URL:
 
 ```text
 pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/releases/latest/download/Flow.Launcher.Plugin.GitHubPluginManager.zip
 ```
+
+## GitHub authentication
+
+Open **Flow Launcher Settings → Plugins → GitHub Plugin Manager**. Paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with **Contents: Read** for the repositories you want to manage, then choose **Verify and save**. The token is encrypted using Windows DPAPI for your current Windows account. Public repositories can still be managed without a token.
+
+Private releases use the GitHub asset API, including signed download redirects without forwarding the token. Organization repositories may require token approval or SSO authorization. See [authentication details](docs/usage.md#github-authentication).
 
 ## Getting started
 
@@ -86,6 +95,7 @@ Review release results, select individual updates or prepare all eligible update
 | Command | Action |
 | --- | --- |
 | `ghpm` | Open the command menu |
+| `ghpm self` | Check and update this manager |
 | `ghpm add owner/repo` | Track a repository |
 | `ghpm list [search]` | Browse tracked sources |
 | `ghpm source owner/repo` | View releases, select a ZIP and manage a source |
@@ -112,5 +122,5 @@ See the [complete command reference](docs/usage.md#commands) for installation, f
 ---
 
 <div align="center">
-  <sub>Built for Flow Launcher · No telemetry · No account required</sub>
+  <sub>Built for Flow Launcher · No telemetry · No account required for public repos</sub>
 </div>
