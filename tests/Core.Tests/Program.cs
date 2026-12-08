@@ -242,9 +242,9 @@ try
         Check(selected?.Assets.Single().Id == 42,"private API asset ID deserializes");
         await client.LatestAsync(privateSource,"X64",false,default);
         Check(privateCalls == 1,"authenticated release cache");
-        await client.DownloadAsync(privateSource,privateAsset,PathFor("private.zip"),default);
+        await client.DownloadAsync(privateSource.Repo,privateAsset,PathFor("private.zip"),default);
         Check(assetCalls == 1 && cdnCalls == 1 && File.ReadAllBytes(PathFor("private.zip")).SequenceEqual(bytes),"private signed download and integrity");
-        await RejectAsync(() => client.DownloadAsync(privateSource,privateAsset with { Id = 0 },PathFor("no-asset-id.zip"),default),"missing API asset ID fails closed");
+        await RejectAsync(() => client.DownloadAsync(privateSource.Repo,privateAsset with { Id = 0 },PathFor("no-asset-id.zip"),default),"missing API asset ID fails closed");
         client.SetToken(anotherToken);
         await RejectAsync(() => client.LatestAsync(privateSource,"X64",false,default),"changed token does not reuse private metadata");
         client.SetToken(null);
@@ -259,7 +259,7 @@ try
     })))
     {
         client.SetToken(fakeToken);
-        await RejectAsync(() => client.DownloadAsync(privateSource,privateAsset,PathFor("private-redirect.zip"),default),"private asset redirect host allowlist");
+        await RejectAsync(() => client.DownloadAsync(privateSource.Repo,privateAsset,PathFor("private-redirect.zip"),default),"private asset redirect host allowlist");
     }
     using (var client = new GitHubClient(new FakeHandler(req =>
     {
@@ -268,7 +268,7 @@ try
     })))
     {
         client.SetToken(fakeToken);
-        await client.DownloadAsync(privateSource,privateAsset,PathFor("private-direct.zip"),default);
+        await client.DownloadAsync(privateSource.Repo,privateAsset,PathFor("private-direct.zip"),default);
         Check(File.ReadAllBytes(PathFor("private-direct.zip")).SequenceEqual(bytes),"API can return binary without redirect");
     }
     Console.WriteLine($"Passed {assertions} assertions: repository validation, release selection, ZIP safety, backup, persistence and HTTP.");
