@@ -17,6 +17,9 @@ internal sealed class Manager
     internal GitHubClient GitHub { get; }
     private readonly SemaphoreSlim mutations = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
+    private readonly bool ownsGitHub;
+    private Task? watchTask;
+    private int stopped;
     private readonly Dictionary<string, string> notified = new(StringComparer.OrdinalIgnoreCase);
     private readonly string architecture = RuntimeInformation.ProcessArchitecture.ToString();
     private static readonly HashSet<string> BuiltInIds = new(StringComparer.OrdinalIgnoreCase)
@@ -31,7 +34,6 @@ internal sealed class Manager
 
     internal Manager(PluginInitContext context, GitHubClient? gitHub = null)
     {
-        GitHub = gitHub ?? new GitHubClient();
         api = context.API;
         ownId = context.CurrentPluginMetadata.ID;
         string data = context.CurrentPluginMetadata.PluginSettingsDirectoryPath;
@@ -42,11 +44,25 @@ internal sealed class Manager
         if ((File.GetAttributes(archiveRoot) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Archive directory must not be a junction or symbolic link.");
         pluginRoot = Path.GetFullPath(Path.Combine(api.GetDataDirectory(), "Plugins"));
+        ownsGitHub = gitHub == null;
+        GitHub = gitHub ?? new GitHubClient();
     }
 
     internal string Archives => archiveRoot;
-    internal void StartWatch() => _ = WatchLoop(lifetime.Token);
-    internal void StopWatch() => lifetime.Cancel();
+    internal void StartWatch() => watchTask ??= WatchLoop(lifetime.Token);
+    internal void StopWatch()
+    {
+        if (Interlocked.Exchange(ref stopped, 1) != 0) return;
+        lifetime.Cancel();
+        _ = ReleaseResources();
+    }
+    private async Task ReleaseResources()
+    {
+        if (watchTask != null) await watchTask;
+        await mutations.WaitAsync();
+        try { if (ownsGitHub) GitHub.Dispose(); }
+        finally { mutations.Release(); }
+    }
     internal Task SetWatch(bool enabled)
     {
         Store.SetWatch(enabled);
@@ -63,34 +79,30 @@ internal sealed class Manager
             do
             {
                 if (!Store.Watch || DateTimeOffset.UtcNow - last < TimeSpan.FromHours(6)) continue;
-                if (!await mutations.WaitAsync(0, token)) continue;
-                try
+                last = DateTimeOffset.UtcNow;
+                var changed = new List<string>();
+                foreach (var source in Store.Snapshot())
                 {
-                    last = DateTimeOffset.UtcNow;
-                    var changed = new List<string>();
-                    foreach (var source in Store.Snapshot())
+                    token.ThrowIfCancellationRequested();
+                    if (!Store.Watch) break;
+                    try
                     {
-                        token.ThrowIfCancellationRequested();
-                        if (!Store.Watch) break;
-                        try
-                        {
-                            if (source.PluginId == null || source.Pending != null || Modified(source.PluginId)) continue;
-                            var existing = Installed(source.PluginId);
-                            if (existing == null) continue;
-                            var selection = await Latest(source, false, token);
-                            if (selection == null || Versions.Parse(selection.Release.Tag, true) is not { } target ||
-                                Versions.Parse(existing.Version) is not { } current || target <= current) continue;
-                            if (notified.TryGetValue(source.Repo, out var seen) && seen == selection.Release.Tag) continue;
-                            notified[source.Repo] = selection.Release.Tag;
-                            changed.Add(source.Name ?? source.Repo);
-                        }
-                        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                        catch (Exception ex) { api.LogWarn(nameof(Manager), source.Repo + ": " + ex.Message); }
+                        if (source.PluginId == null || source.Pending != null || Modified(source.PluginId)) continue;
+                        var existing = Installed(source.PluginId);
+                        if (existing == null) continue;
+                        var selection = await Latest(source, false, token);
+                        if (selection == null || Versions.Parse(selection.Release.Tag, true) is not { } target ||
+                            Versions.Parse(existing.Version) is not { } current || target <= current) continue;
+                        if (Store.Find(source.Repo) != source || Modified(source.PluginId)) continue;
+                        if (notified.TryGetValue(source.Repo, out var seen) && seen == selection.Release.Tag) continue;
+                        notified[source.Repo] = selection.Release.Tag;
+                        changed.Add(source.Name ?? source.Repo);
                     }
-                    if (changed.Count > 0 && Store.Watch && !token.IsCancellationRequested)
-                        api.ShowMsg("GitHub plugin updates", string.Join(", ", changed) + " — run ghpm updates to review.");
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception ex) { api.LogWarn(nameof(Manager), source.Repo + ": " + ex.Message); }
                 }
-                finally { mutations.Release(); }
+                if (changed.Count > 0 && Store.Watch && !token.IsCancellationRequested)
+                    api.ShowMsg("GitHub plugin updates", string.Join(", ", changed) + " — run ghpm updates to review.");
             }
             while (await timer.WaitForNextTickAsync(token));
         }
@@ -113,12 +125,13 @@ internal sealed class Manager
     internal async Task Run(Func<Task> action)
     {
         // A second mutation must not start while an archive is being validated or a plugin is changing.
+        if (Volatile.Read(ref stopped) != 0) return;
         if (!await mutations.WaitAsync(0))
         {
             api.ShowMsg("GitHub Plugin Manager", "Another operation is in progress.");
             return;
         }
-        try { await action(); }
+        try { if (Volatile.Read(ref stopped) == 0) await action(); }
         catch (Exception ex)
         {
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);
@@ -164,6 +177,8 @@ internal sealed class Manager
             throw new InvalidOperationException("Release is no longer allowed by this source.");
         var pattern = Releases.AssetFilter(source.AssetPattern);
         if (pattern != null && !pattern.IsMatch(asset.Name)) throw new InvalidOperationException("Asset no longer matches the configured filter.");
+        if (!Releases.IsCompatible(asset.Name, architecture) || !release.Assets.Contains(asset))
+            throw new InvalidOperationException("Asset is not a compatible member of this release.");
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
@@ -193,6 +208,12 @@ internal sealed class Manager
                 {
                     if (existing.ID == ownId) throw new InvalidOperationException("Replacing the manager itself with an equal/older build is not supported.");
                     if (packageVersion > installedVersion) throw new InvalidOperationException("Use update for a newer version; replace is for equal/older fork versions.");
+                    if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory)))
+                    {
+                        Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name });
+                        api.ShowMsg("Source bound", "The selected package is already installed.");
+                        return false;
+                    }
                     var backup = await MakeBackup(existing);
                     var pending = ToPending(normalized, manifest, "replace");
                     Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backup, Pending = pending });
@@ -227,9 +248,9 @@ internal sealed class Manager
                 if (replace) throw new InvalidOperationException("No installed plugin to replace. Use install.");
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
-                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name });
                 if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                     throw new InvalidOperationException("Flow rejected installation. The source remains tracked.");
+                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name });
                 if (notify) RestartNotice("Installation ready", manifest.Name + " " + manifest.Version);
             }
             return true;
@@ -290,8 +311,9 @@ internal sealed class Manager
             ValidateIdentity(source, manifest);
             if (!string.Equals(existing.ID, manifest.ID, StringComparison.Ordinal) || manifest.Version != backup.Version)
                 throw new InvalidDataException("Backup does not match the tracked plugin.");
-            if (Versions.Parse(manifest.Version)! >= (Versions.Parse(existing.Version) ?? throw new InvalidDataException("Invalid installed version.")))
-                throw new InvalidOperationException("The saved backup is not older than the installed version.");
+            if (Versions.Parse(existing.Version) == null) throw new InvalidDataException("Invalid installed version.");
+            if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory)))
+                throw new InvalidOperationException("The saved package is already installed.");
             var current = await MakeBackup(existing);
             var pending = ToPending(normalized, manifest, "rollback");
             Store.Put(source with { Pending = pending, Backup = current });
@@ -309,17 +331,29 @@ internal sealed class Manager
         var pending = source.Pending ?? throw new InvalidOperationException("No pending replacement or rollback.");
         var installed = Installed(pending.PluginId);
         if (Modified(pending.PluginId)) throw new InvalidOperationException("Restart Flow Launcher before resuming.");
+        var input = VerifiedArchive(pending.FileName, pending.Sha256);
         if (installed != null)
         {
-            if (installed.Version == pending.Version)
+            EnsureUserPlugin(installed);
+            if (installed.Version == pending.Version &&
+                await Task.Run(() => Packages.MatchesDirectory(input, installed.PluginDirectory)))
             {
-                // A restart after a successful install may precede persisting the journal.
-                // Keep the journal until the user explicitly chooses this resume action.
-                throw new InvalidOperationException("A plugin with this ID and version is already loaded. To avoid replacing an unrelated build, inspect it and use ghpm cancel " + repo + " to clear the pending operation.");
+                Store.Put(source with { Pending = null });
+                api.ShowMsg("Recovery complete", "The saved package is already installed and verified.");
+                return;
             }
-            throw new InvalidOperationException("A plugin with this ID is still installed. Resolve it in Flow's plugin manager before resuming; backup retained.");
+
+            var backup = source.Backup ?? throw new InvalidOperationException("The original backup is missing.");
+            var original = VerifiedArchive(backup.FileName, backup.Sha256);
+            if (installed.Version != backup.Version ||
+                !await Task.Run(() => Packages.MatchesDirectory(original, installed.PluginDirectory)))
+                throw new InvalidOperationException("The installed files match neither saved package. No files were removed. Inspect the plugin or cancel the operation.");
+
+            if (!await api.UninstallPluginAsync(installed, false))
+                throw new InvalidOperationException("Flow refused to remove the verified original; the journal is retained.");
+            RestartNotice("Removal prepared", "Restart, then resume " + repo + " again.");
+            return;
         }
-        var input = VerifiedArchive(pending.FileName, pending.Sha256);
         string normalized = NewArchive();
         try
         {
@@ -332,6 +366,35 @@ internal sealed class Manager
                 throw new InvalidOperationException("Flow rejected restoration. The pending archive is retained for retry.");
             Store.Put(source with { Pending = null, Name = manifest.Name, PluginId = manifest.ID });
             RestartNotice("Restoration ready", manifest.Name + " " + manifest.Version + ". Restart to load it.");
+        }
+        finally { DeleteTemporary(normalized); }
+    }
+
+    internal async Task Recover(string repo)
+    {
+        var source = Require(repo);
+        if (source.Pending == null) throw new InvalidOperationException("No pending operation.");
+        if (Installed(source.PluginId) != null || Modified(source.PluginId))
+            throw new InvalidOperationException("Restart after removal before recovering the original package.");
+        var backup = source.Backup ?? throw new InvalidOperationException("No original backup is available.");
+        var input = VerifiedArchive(backup.FileName, backup.Sha256);
+        string normalized = NewArchive();
+        try
+        {
+            var manifest = await Task.Run(() => Packages.Normalize(input, normalized));
+            ValidateIdentity(source, manifest);
+            if (manifest.Version != backup.Version) throw new InvalidDataException("Backup version mismatch.");
+            if (api.ShowMsgBox($"Restore the original saved package {manifest.Name} {manifest.Version} instead of the pending package?",
+                "Recover original plugin", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            EnsureDestinationAvailable(manifest);
+            Store.Put(source with { Pending = ToPending(normalized, manifest, "rollback") });
+            string saved = normalized;
+            normalized = "";
+            if (!api.InstallPlugin(ToUserPlugin(manifest, repo, saved), saved))
+                throw new InvalidOperationException("Flow rejected recovery. The recovery journal is retained.");
+            Store.Put(source with { Pending = null, Name = manifest.Name });
+            RestartNotice("Original package restored", manifest.Name + " " + manifest.Version);
         }
         finally { DeleteTemporary(normalized); }
     }
@@ -403,9 +466,19 @@ internal sealed class Manager
         }
     }
 
-    private string NewArchive() => Path.Combine(archiveRoot, Guid.NewGuid().ToString("N") + ".zip");
+    private string NewArchive()
+    {
+        EnsureArchiveRoot();
+        return Path.Combine(archiveRoot, Guid.NewGuid().ToString("N") + ".zip");
+    }
+    private void EnsureArchiveRoot()
+    {
+        if (!Directory.Exists(archiveRoot) || (File.GetAttributes(archiveRoot) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Archive directory is unavailable or redirected.");
+    }
     private string VerifiedArchive(string name, string hash)
     {
+        EnsureArchiveRoot();
         if (!name.EndsWith(".zip", StringComparison.Ordinal) ||
             !Guid.TryParseExact(Path.GetFileNameWithoutExtension(name), "N", out _) ||
             Path.GetFileName(name) != name)
@@ -425,9 +498,10 @@ internal sealed class Manager
     private void DeleteTemporary(string path)
     {
         if (path.Length == 0) return;
-        try { if (File.Exists(path)) File.Delete(path); }
+        try { EnsureArchiveRoot(); if (File.Exists(path)) File.Delete(path); }
         catch (IOException ex) { api.LogWarn(nameof(Manager), "Temporary ZIP retained: " + ex.Message); }
         catch (UnauthorizedAccessException ex) { api.LogWarn(nameof(Manager), "Temporary ZIP retained: " + ex.Message); }
+        catch (InvalidOperationException ex) { api.LogWarn(nameof(Manager), "Temporary ZIP retained: " + ex.Message); }
     }
 
     private static UserPlugin ToUserPlugin(Manifest m, string repo, string path) => new()
@@ -439,8 +513,11 @@ internal sealed class Manager
     };
     internal Task Restart()
     {
-        api.SaveAppAllSettings();
-        api.RestartApp();
+        // Notification callbacks may execute outside the WPF dispatcher.
+        void RestartHost() { api.SaveAppAllSettings(); api.RestartApp(); }
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.CheckAccess()) dispatcher.Invoke(RestartHost);
+        else RestartHost();
         return Task.CompletedTask;
     }
 

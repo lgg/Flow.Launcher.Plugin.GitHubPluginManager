@@ -124,6 +124,27 @@ try
     await manager.Resume(fork);
     flow.Restart();
     Check(File.ReadAllText(Path.Combine(manager.Installed(id)!.PluginDirectory,"Fixture.dll")).Contains(fork),"same-version fork bytes actually installed");
+    await manager.Rollback(fork);
+    Check(manager.Require(fork).Pending?.Version == "1.0.0","rollback supports same-version different payload");
+    flow.Restart();
+    await manager.Resume(fork);
+    flow.Restart();
+    Check(File.ReadAllText(Path.Combine(manager.Installed(id)!.PluginDirectory,"Fixture.dll")).Contains(repo),"original bytes restored");
+    Check(await manager.Apply(fork,same.Release,same.Asset,true),"replacement after same-version rollback");
+    flow.Restart();
+    await manager.Recover(fork);
+    flow.Restart();
+    Check(manager.Require(fork).Pending == null,"recovery clears pending operation");
+    Check(File.ReadAllText(Path.Combine(manager.Installed(id)!.PluginDirectory,"Fixture.dll")).Contains(repo),"recover original without installing pending fork");
+    flow.FailUninstall = true;
+    await Reject(() => manager.Apply(fork,same.Release,same.Asset,true),"uninstall failure leaves journal");
+    Check(manager.Require(fork).Pending != null,"failed uninstall retains recovery journal");
+    flow.FailUninstall = false;
+    await manager.Resume(fork);
+    flow.Restart();
+    await manager.Resume(fork);
+    flow.Restart();
+    Check(File.ReadAllText(Path.Combine(manager.Installed(id)!.PluginDirectory,"Fixture.dll")).Contains(fork),"resume retries verified original removal");
     var v3 = Publish(fork,"3.0.0",id);
     await manager.UpdateAll();
     Check(flow.Modified.Contains(id),"batch update stages newer bound package");
@@ -139,6 +160,7 @@ public class FakeFlow : DispatchProxy
 {
     public string Profile = "";
     public bool Consent = true;
+    public bool FailUninstall;
     public Dictionary<string,PluginMetadata> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Modified { get; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,PluginMetadata?> pending = new(StringComparer.OrdinalIgnoreCase);
@@ -179,7 +201,7 @@ public class FakeFlow : DispatchProxy
             case "UninstallPluginAsync":
                 var existing = (PluginMetadata)args[0]!;
                 if ((bool)args[1]!) throw new InvalidOperationException("Manager must not remove settings.");
-                if (Modified.Contains(existing.ID)) return Task.FromResult(false);
+                if (FailUninstall || Modified.Contains(existing.ID)) return Task.FromResult(false);
                 Directory.Delete(existing.PluginDirectory,true);
                 Modified.Add(existing.ID);
                 pending[existing.ID] = null;

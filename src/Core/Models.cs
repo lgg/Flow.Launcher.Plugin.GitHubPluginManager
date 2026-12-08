@@ -9,13 +9,18 @@ public static class Repositories
     private static readonly Regex Segment = new(@"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$", RegexOptions.CultureInvariant);
     public static string Parse(string value)
     {
+        if (string.IsNullOrWhiteSpace(value)) throw new FormatException("Repository is required.");
         value = value.Trim().TrimEnd('/');
+        if (value.Contains('\\') || value.Contains('%')) throw new FormatException("Invalid repository path.");
         if (value.Contains("://", StringComparison.Ordinal))
         {
             if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
                 !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || !uri.IsDefaultPort ||
                 uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
                 throw new FormatException("Enter a public GitHub repository URL or owner/repo.");
+            // Reject dot segments before URI normalization can silently change the repository.
+            var rawPath = value[(value.IndexOf("://", StringComparison.Ordinal) + 3)..];
+            if (rawPath.Split('/').Any(s => s is "." or "..")) throw new FormatException("Invalid repository path.");
             value = uri.AbsolutePath.Trim('/');
         }
         var segments = value.Split('/');
@@ -72,11 +77,11 @@ public static class Releases
     public static Selection? Select(IEnumerable<Release> releases, Source source, string architecture)
     {
         var filter = AssetFilter(source.AssetPattern);
-        foreach (var release in releases.Where(r => !r.Draft && (source.Prerelease || (!r.Prerelease && !LooksPrerelease(r.Tag))))
+        foreach (var release in releases.Where(r => r != null && !string.IsNullOrWhiteSpace(r.Tag) && !r.Draft && (source.Prerelease || (!r.Prerelease && !LooksPrerelease(r.Tag))))
                      .OrderByDescending(r => r.Published ?? DateTimeOffset.MinValue))
         {
             var assets = (release.Assets ?? []).Where(a =>
-                a.Name != null && a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                a != null && !string.IsNullOrWhiteSpace(a.Name) && !string.IsNullOrWhiteSpace(a.DownloadUrl) && a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
                 a.State == "uploaded" && a.Size > 0 && a.Size <= MaxArchiveBytes &&
                 (filter == null || filter.IsMatch(a.Name)) &&
                 IsCompatible(a.Name, architecture)).ToList();
@@ -89,12 +94,12 @@ public static class Releases
         Regex.IsMatch(tag, @"(?:^|[-_.+])(?:alpha|beta|rc|preview|nightly|dev|canary)(?:[0-9]|[-_.+]|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static bool IsCompatible(string name, string architecture)
+    public static bool IsCompatible(string name, string architecture)
     {
         var normalized = name.ToLowerInvariant();
         // These explicit non-Windows markers never match Windows packages.
-        if (Regex.IsMatch(normalized, @"(^|[_. -])(linux|macos|darwin|osx|android)([_. -]|$)")) return false;
-        var arch = Regex.Match(normalized, @"(^|[_. -])(arm64|aarch64|x64|amd64|x86_64|x86|i386|win32|win64)([_. -]|$)");
+        if (Regex.IsMatch(normalized, @"(^|[_. -])(linux|macos|darwin|osx|android|freebsd|ios)([_. -]|$)")) return false;
+        var arch = Regex.Match(normalized, @"(^|[_. -])(arm64|aarch64|x64|amd64|x86_64|x86|i386|win32|win64|armv7|armhf)([_. -]|$)");
         if (!arch.Success) return true;
         var value = arch.Groups[2].Value;
         return architecture.ToLowerInvariant() switch
@@ -125,11 +130,26 @@ public sealed class StateStore
         state = File.Exists(file)
             ? JsonSerializer.Deserialize<State>(File.ReadAllText(file)) ?? throw new InvalidDataException("Invalid source store.")
             : new State([]);
-        if (state.Sources == null || state.Sources.Any(s => s == null || Repositories.Parse(s.Repo) != s.Repo) ||
+        if (state.Sources == null || state.Sources.Any(s => s == null || !ValidSource(s)) ||
             state.Sources.Select(s => s.Repo).Distinct(StringComparer.OrdinalIgnoreCase).Count() != state.Sources.Count ||
             state.Sources.Where(s => s.PluginId != null).Select(s => s.PluginId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != state.Sources.Count(s => s.PluginId != null))
             throw new InvalidDataException("Invalid or duplicate tracked repositories.");
     }
+
+    private static bool ValidSource(Source s)
+    {
+        if (Repositories.Parse(s.Repo) != s.Repo) return false;
+        Releases.AssetFilter(s.AssetPattern);
+        return (s.PluginId == null || Packages.ValidId(s.PluginId)) &&
+            (s.Backup == null || (ValidArchive(s.Backup.FileName, s.Backup.Sha256) && Versions.Parse(s.Backup.Version) != null)) &&
+            (s.Pending == null || (s.PluginId == s.Pending.PluginId && ValidArchive(s.Pending.FileName, s.Pending.Sha256) &&
+                Versions.Parse(s.Pending.Version) != null && s.Pending.Kind is "replace" or "rollback"));
+    }
+
+    private static bool ValidArchive(string name, string hash) =>
+        !string.IsNullOrEmpty(name) && name.EndsWith(".zip", StringComparison.Ordinal) &&
+        Guid.TryParseExact(name[..^4], "N", out _) &&
+        hash != null && Regex.IsMatch(hash, @"\A[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant);
 
     public IReadOnlyList<Source> Snapshot()
     {
@@ -142,7 +162,7 @@ public sealed class StateStore
     {
         lock (gate)
         {
-            if (Repositories.Parse(source.Repo) != source.Repo) throw new InvalidDataException("Invalid source.");
+            if (!ValidSource(source)) throw new InvalidDataException("Invalid source or saved archive reference.");
             if (source.PluginId != null && state.Sources.Any(s => s.Repo != source.Repo &&
                 string.Equals(s.PluginId, source.PluginId, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("This plugin ID is already bound to another repository. Remove that source first.");

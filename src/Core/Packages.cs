@@ -17,10 +17,12 @@ public static class Packages
     { "CSharp", "FSharp", "Python", "Python_v2", "Executable", "Executable_V2", "TypeScript", "TypeScript_V2", "JavaScript", "JavaScript_V2" };
     private static readonly Regex Reserved = new(@"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly char[] Invalid = ['<','>',':','"','/','\\','|','?','*'];
+    public static bool ValidId(string? value) => value != null && IdPattern.IsMatch(value) && !value.Contains('\n');
     public static bool SafeComponent(string value) =>
         value.Length is > 0 and <= 180 && value is not "." and not ".." &&
         !value.EndsWith('.') && !value.EndsWith(' ') &&
-        !value.Any(c => c < 32 || Invalid.Contains(c)) && !Reserved.IsMatch(value);
+        !value.Any(c => c < 32 || Invalid.Contains(c)) && !Reserved.IsMatch(value.Split('.')[0].TrimEnd(' ')) &&
+        !value.Equals("CONIN$", StringComparison.OrdinalIgnoreCase) && !value.Equals("CONOUT$", StringComparison.OrdinalIgnoreCase);
 
     public static string SafePath(string path)
     {
@@ -44,6 +46,7 @@ public static class Packages
         if (zip.Entries.Count is 0 or > EntryLimit) throw new InvalidDataException("Unexpected archive entry count.");
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         var allPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         foreach (var entry in zip.Entries)
         {
@@ -52,6 +55,9 @@ public static class Packages
             uint kind = (attr >> 16) & 0xF000;
             if ((attr & 0x400) != 0 || kind is 0xA000 or 0x6000 or 0x2000 or 0x1000 or 0xC000)
                 throw new InvalidDataException("Archive contains a link or special file.");
+            for (int slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+                RegisterFolder(path[..slash]);
+            if (entry.FullName.EndsWith('/')) RegisterFolder(path);
             if (!allPaths.Add(path)) throw new InvalidDataException("Duplicate archive entry: " + path);
             if (entry.FullName.EndsWith('/'))
             {
@@ -61,6 +67,14 @@ public static class Packages
             total = checked(total + entry.Length);
             if (total > ExpandedLimit) throw new InvalidDataException("Expanded ZIP exceeds limit.");
             entries.Add(path, entry);
+            if (folders.Count + entries.Count > EntryLimit) throw new InvalidDataException("Archive contains too many paths.");
+        }
+        void RegisterFolder(string folder)
+        {
+            if (folders.TryGetValue(folder, out var existing) && existing != folder)
+                throw new InvalidDataException("Conflicting directory casing: " + folder);
+            folders[folder] = folder;
+            if (folders.Count + entries.Count > EntryLimit) throw new InvalidDataException("Archive contains too many paths.");
         }
         foreach (var path in allPaths)
         {
@@ -78,7 +92,18 @@ public static class Packages
         if (manifestEntry.Length > 128 * 1024) throw new InvalidDataException("Manifest exceeds size limit.");
         Manifest manifest;
         using (var reader = manifestEntry.Open())
-            manifest = JsonSerializer.Deserialize<Manifest>(reader) ?? throw new InvalidDataException("Invalid plugin manifest.");
+        using (var buffer = new MemoryStream())
+        {
+            CopyExact(reader, buffer, manifestEntry.Length);
+            buffer.Position = 0;
+            using var document = JsonDocument.Parse(buffer);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Manifest must be a JSON object.");
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in document.RootElement.EnumerateObject())
+                if (!names.Add(property.Name)) throw new InvalidDataException("Duplicate manifest property: " + property.Name);
+            manifest = document.RootElement.Deserialize<Manifest>() ?? throw new InvalidDataException("Invalid plugin manifest.");
+        }
         ValidateManifest(manifest);
         if (!entries.ContainsKey(prefix + SafePath(manifest.ExecuteFileName.Replace('\\','/'))))
             throw new InvalidDataException("Plugin executable declared in manifest is missing.");
@@ -87,6 +112,8 @@ public static class Packages
             throw new InvalidDataException("Plugin icon declared in manifest is missing.");
         using (var target = ZipFile.Open(output, ZipArchiveMode.Create))
         {
+            foreach (var folder in folders.Values.Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.Length > prefix.Length))
+                target.CreateEntry(folder[prefix.Length..] + "/");
             foreach (var item in entries)
             {
                 var path = item.Key[prefix.Length..];
@@ -117,7 +144,7 @@ public static class Packages
 
     public static void ValidateManifest(Manifest m)
     {
-        if (string.IsNullOrWhiteSpace(m.ID) || !IdPattern.IsMatch(m.ID) ||
+        if (!ValidId(m.ID) ||
             string.IsNullOrWhiteSpace(m.Name) || !SafeComponent(m.Name) ||
             string.IsNullOrWhiteSpace(m.Version) || m.Version.Length > 32 ||
             !Regex.IsMatch(m.Version, @"^[0-9]+(\.[0-9]+){1,3}$", RegexOptions.CultureInvariant) || Versions.Parse(m.Version) == null ||
@@ -127,7 +154,37 @@ public static class Packages
         if (!string.IsNullOrEmpty(m.MinimumAppVersion) && Versions.Parse(m.MinimumAppVersion) == null)
             throw new InvalidDataException("Invalid MinimumAppVersion.");
         SafePath(m.ExecuteFileName.Replace('\\','/'));
-        if (!string.IsNullOrEmpty(m.IcoPath)) SafePath(m.IcoPath.Replace('\\','/'));
+        if (string.IsNullOrWhiteSpace(m.IcoPath)) throw new InvalidDataException("Plugin icon is required.");
+        SafePath(m.IcoPath.Replace('\\','/'));
+    }
+
+    // Compare the validated payload, rather than ZIP bytes or a version string.
+    // ZIP metadata and compression can differ while the installed payload is identical.
+    public static bool MatchesDirectory(string archive, string directory)
+    {
+        if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
+        using var zip = ZipFile.OpenRead(archive);
+        foreach (var entry in zip.Entries)
+        {
+            var relative = SafePath(entry.FullName);
+            string path = directory;
+            foreach (var segment in relative.Split('/'))
+            {
+                path = Path.Combine(path, segment);
+                if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+            }
+            if (entry.FullName.EndsWith('/'))
+            {
+                if (!Directory.Exists(path)) return false;
+                continue;
+            }
+            if (!File.Exists(path) || new FileInfo(path).Length != entry.Length) return false;
+            using var expected = entry.Open();
+            using var actual = File.OpenRead(path);
+            if (!SHA256.HashData(expected).AsSpan().SequenceEqual(SHA256.HashData(actual))) return false;
+        }
+        return true;
     }
 
     public static void BackupDirectory(string directory, string output)
@@ -152,7 +209,12 @@ public static class Packages
                 using var target = zip.CreateEntry(relative, CompressionLevel.Optimal).Open();
                 CopyExact(input, target, info.Length);
             }
-            foreach (var dir in Directory.EnumerateDirectories(current)) Walk(dir);
+            foreach (var dir in Directory.EnumerateDirectories(current))
+            {
+                if (++count > EntryLimit) throw new InvalidDataException("Backup exceeds entry limit.");
+                zip.CreateEntry(SafePath(Path.GetRelativePath(directory, dir).Replace('\\','/')) + "/");
+                Walk(dir);
+            }
         }
         Walk(directory);
     }

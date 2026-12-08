@@ -126,7 +126,7 @@ try
     Check(new StateStore(storePath).Find(source.Repo)?.PluginId == valid.ID, "source binding persists");
     Reject(() => store.Put(new Source("fork/repo", valid.ID.ToUpperInvariant())), "duplicate plugin binding");
     var bound = store.Find(source.Repo)!;
-    store.Put(bound with { Pending = new Pending("test.zip",new string('a',64),"1.0.0",valid.ID,"rollback") });
+    store.Put(bound with { Pending = new Pending(Guid.NewGuid().ToString("N")+".zip",new string('a',64),"1.0.0",valid.ID,"rollback") });
     Check(new StateStore(storePath).Find(source.Repo)?.Pending?.Kind == "rollback", "rollback journal persists");
     store.Remove("another/repo");
     Check(new StateStore(storePath).Snapshot().Count == 1, "remove only selected source");
@@ -171,6 +171,38 @@ try
     using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
     { Headers = { { "X-RateLimit-Remaining", "0" } } })))
         await RejectAsync(() => client.LatestAsync(source,"X64",false,default), "rate limit not reported as no release");
+    Reject(() => Repositories.Parse("https://github.com/owner/../another/repo"), "reject normalized dot segments");
+    Reject(() => Repositories.Parse("https://github.com/owner/%72epo"), "reject encoded repository path");
+    Check(!Packages.SafeComponent("CON .txt") && !Packages.SafeComponent("CONIN$"), "reserved Windows device aliases");
+    Zip(PathFor("duplicate-json.zip"), ("plugin.json",json.Replace("\"ID\":", "\"id\":\"other-id\", \"ID\":")),("Test.dll","dummy"),("Images/icon.png","image"));
+    Reject(() => Packages.Normalize(PathFor("duplicate-json.zip"),PathFor("duplicate-json-out.zip")), "duplicate case-insensitive manifest key");
+    Zip(PathFor("case-dir.zip"),("plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"),("images/extra","data"));
+    Reject(() => Packages.Normalize(PathFor("case-dir.zip"),PathFor("case-dir-out.zip")), "conflicting folder casing");
+    Reject(() => Packages.ValidateManifest(valid with { IcoPath = "" }), "missing icon path");
+    Zip(PathFor("empty-dir.zip"),("plugin.json",json),("Test.dll","dummy"),("Images/icon.png","image"),("data/",""));
+    Packages.Normalize(PathFor("empty-dir.zip"),PathFor("empty-dir-out.zip"));
+    using (var z = ZipFile.OpenRead(PathFor("empty-dir-out.zip"))) Check(z.GetEntry("data/") != null,"empty folder retained");
+    Check(Packages.MatchesDirectory(PathFor("backup-normalized.zip"), installed),"backup payload matches installed files");
+    File.WriteAllText(Path.Combine(installed,"Test.dll"),"different");
+    Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"), installed),"different same-version bytes detected");
+    Reject(() => store.Put(bound with { Pending = new Pending("../bad.zip",new string('a',64),"1.0.0",valid.ID,"rollback") }), "reject invalid journal path");
+    Reject(() => store.Put(bound with { Pending = new Pending(Guid.NewGuid().ToString("N")+".zip","bad","1.0.0",valid.ID,"rollback") }), "reject invalid journal digest");
+    Check(!File.Exists(PathFor("bad-digest.zip")) && !File.Exists(PathFor("bad-size.zip")), "failed downloads do not leave partial files");
+    int pages = 0;
+    using (var client = new GitHubClient(new FakeHandler(req =>
+    {
+        pages++;
+        var items = req.RequestUri!.Query.EndsWith("page=1",StringComparison.Ordinal)
+            ? Enumerable.Range(1,30).Select(i => R("v1.0."+i,false,1,A("a.zip"))).ToArray()
+            : new[] { R("v2.0.0",false,2,A("b.zip")) };
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(items)) };
+    })))
+    {
+        Check((await client.LatestAsync(source,"X64",false,default))?.Release.Tag == "v2.0.0","pagination compares all published releases");
+        Check(pages == 2,"fetch second page even when first page matches");
+        Check((await client.LatestAsync(source with { AssetPattern = "^a\\.zip$" },"X64",false,default))?.Assets.Single().Name == "a.zip","cache isolated by filter");
+        Check(pages == 4,"changed selection has separate cache entry");
+    }
     Console.WriteLine($"Passed {assertions} assertions: repository validation, release selection, ZIP safety, backup, persistence and HTTP.");
 }
 finally { Directory.Delete(sandbox, true); }

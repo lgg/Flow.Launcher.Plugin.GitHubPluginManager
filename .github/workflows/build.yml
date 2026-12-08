@@ -58,7 +58,7 @@ jobs:
           $packed = Get-Content 'package/plugin.json' -Raw | ConvertFrom-Json
           if ($packed.Version -cne $version -or $packed.ID -cne $manifest.ID) { throw 'Packaged manifest mismatch' }
           New-Item -ItemType Directory -Force output | Out-Null
-          $zip = "output/GitHubPluginManager-$version.zip"
+          $zip = "output/Flow.Launcher.Plugin.GitHubPluginManager.zip"
           Compress-Archive -Path 'package/*' -DestinationPath $zip -Force
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
           try {

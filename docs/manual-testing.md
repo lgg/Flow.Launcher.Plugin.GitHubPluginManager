@@ -7,7 +7,7 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - Bind a repository for an installed plugin. Verify same-version binding does not overwrite files; newer releases appear in updates.
 - Test the explicit replace flow against a disposable plugin with the same ID and numeric version. Restart, resume, restart. Ensure settings files remain and no duplicate plugin exists.
 - Publish a newer fixture release. Update and verify the backup ZIP opens, installed version changes after restart, and settings are preserved.
-- Roll back: prepare rollback, restart, resume, restart. Check the original version and retained settings. Interrupt before and after the first restart and verify the pending journal is still present.
+- Roll back: prepare rollback, restart, resume, restart. Check the original version and retained settings. Interrupt before and after the first restart and verify the pending journal is still present. Test a failed uninstall, resume with the verified original, recover the original after removal, and roll back between equal-version builds with different bytes.
 - Test an ambiguous release containing multiple compatible ZIPs, choose manually, then set a filename regex and verify batch behavior.
 - Enable/disable prereleases and notification settings; confirm no automatic installs. Test unavailable network and API rate-limit errors.
 - Test a mismatched plugin ID, a bad ZIP and an archive missing its executable. Verify no plugin installation occurs.

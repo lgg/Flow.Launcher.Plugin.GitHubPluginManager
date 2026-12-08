@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace GitHubPluginManager.Core;
@@ -9,7 +8,7 @@ namespace GitHubPluginManager.Core;
 public sealed class GitHubClient : IDisposable
 {
     private readonly HttpClient http;
-    private readonly ConcurrentDictionary<string, (DateTimeOffset At, IReadOnlyList<Release> Items)> cache = new();
+    private readonly ConcurrentDictionary<(string Repo, bool Prerelease, string Pattern, string Architecture), (DateTimeOffset At, Selection? Value)> cache = new();
     public GitHubClient(HttpMessageHandler? handler = null)
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
@@ -23,9 +22,10 @@ public sealed class GitHubClient : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         token = timeout.Token;
-        if (!refresh && cache.TryGetValue(source.Repo, out var entry) &&
+        var key = (source.Repo, source.Prerelease, source.AssetPattern ?? "", architecture);
+        if (!refresh && cache.TryGetValue(key, out var entry) &&
             DateTimeOffset.UtcNow - entry.At < TimeSpan.FromMinutes(5))
-            return Releases.Select(entry.Items, source, architecture);
+            return entry.Value;
         var all = new List<Release>();
         // Fetch a bounded release history; do not silently mistake an HTTP failure for no releases.
         for (int page = 1; page <= 3; page++)
@@ -39,13 +39,17 @@ public sealed class GitHubClient : IDisposable
             var releases = await JsonSerializer.DeserializeAsync<List<Release>>(buffer, cancellationToken: token)
                 ?? throw new InvalidDataException("GitHub returned an invalid release list.");
             all.AddRange(releases);
-            if (releases.Count < 30 || Releases.Select(all, source, architecture) != null) break;
+            if (releases.Count < 30) break;
         }
-        cache[source.Repo] = (DateTimeOffset.UtcNow, all);
-        return Releases.Select(all, source, architecture);
+        var result = Releases.Select(all, source, architecture);
+        cache[key] = (DateTimeOffset.UtcNow, result);
+        return result;
     }
 
-    public void Invalidate(string repo) => cache.TryRemove(repo, out _);
+    public void Invalidate(string repo)
+    {
+        foreach (var key in cache.Keys.Where(k => k.Repo == repo)) cache.TryRemove(key, out _);
+    }
 
     public async Task DownloadAsync(string repo, Asset asset, string destination, CancellationToken token)
     {
@@ -58,18 +62,30 @@ public sealed class GitHubClient : IDisposable
             throw new InvalidDataException("Asset URL does not belong to the tracked GitHub repository.");
         if (asset.Size <= 0 || asset.Size > Releases.MaxArchiveBytes) throw new InvalidDataException("Invalid ZIP size.");
         using var response = await GetAsync(url, true, token);
+        if (response.Content.Headers.ContentLength is long length && length != asset.Size)
+            throw new InvalidDataException("Download length differs from GitHub metadata.");
         await using var source = await response.Content.ReadAsStreamAsync(token);
-        await using (var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        bool created = false;
+        try
         {
-            await CopyBoundedAsync(source, target, Releases.MaxArchiveBytes, token);
+            await using (var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                await CopyBoundedAsync(source, target, asset.Size, token);
+            }
+            if (new FileInfo(destination).Length != asset.Size) throw new InvalidDataException("Downloaded size differs from GitHub metadata.");
+            if (!string.IsNullOrWhiteSpace(asset.Digest))
+            {
+                var parts = asset.Digest.Split(':', 2);
+                if (parts.Length != 2 || !parts[0].Equals("sha256", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(Packages.Hash(destination), parts[1], StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("GitHub asset digest verification failed.");
+            }
         }
-        if (new FileInfo(destination).Length != asset.Size) throw new InvalidDataException("Downloaded size differs from GitHub metadata.");
-        if (!string.IsNullOrWhiteSpace(asset.Digest))
+        catch
         {
-            var parts = asset.Digest.Split(':', 2);
-            if (parts.Length != 2 || !parts[0].Equals("sha256", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Packages.Hash(destination), parts[1], StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("GitHub asset digest verification failed.");
+            if (created) File.Delete(destination);
+            throw;
         }
     }
 

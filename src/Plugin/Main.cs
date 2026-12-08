@@ -29,12 +29,17 @@ public sealed class Main : IAsyncPlugin, IDisposable
         if (manager == null) return [Info("GitHub Plugin Manager unavailable", startupError ?? "Initialization failed.")];
         string search = (query.Search ?? "").Trim();
         string keyword = string.IsNullOrWhiteSpace(query.ActionKeyword) ? "ghpm" : query.ActionKeyword;
-        string[] words = search.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        string[] words = search.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
         string command = words.FirstOrDefault()?.ToLowerInvariant() ?? "";
         string arg = words.Length >= 2 ? words[1] : "";
         string tail = words.Length == 3 ? words[2].Trim() : "";
         try
         {
+            token.ThrowIfCancellationRequested();
+            if (tail.Length > 0 && command is not ("list" or "asset" or "prerelease"))
+                return [Info("Unexpected arguments", "Type ghpm help to see the command syntax.")];
+            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help"))
+                return [Info("Unexpected arguments", "This command does not accept a repository.")];
             switch (command)
             {
                 case "":
@@ -61,6 +66,7 @@ public sealed class Main : IAsyncPlugin, IDisposable
                 case "remove":
                 case "rollback":
                 case "resume":
+                case "recover":
                 case "cancel":
                 case "releases":
                     if (arg.Length == 0) return SourcePicker(keyword, command);
@@ -74,12 +80,14 @@ public sealed class Main : IAsyncPlugin, IDisposable
                         "resume" => target.Pending == null
                             ? [Info("No pending operation", target.Repo)]
                             : [Run("Resume " + target.Pending.Kind + " to " + target.Pending.Version, target.Repo + " — install the verified saved package after restart.", () => manager.Resume(target.Repo))],
+                        "recover" => [Run("Recover original backup", "If the plugin was removed, restore its original saved ZIP instead of the pending package.", () => manager.Recover(target.Repo))],
                         "cancel" => [Run("Clear pending operation for " + target.Repo, "Only allowed if a plugin is still installed. Keeps all archives.", () => manager.Cancel(target.Repo))],
                         _ => [Open("Open GitHub releases", target.Repo, "https://github.com/" + target.Repo + "/releases")]
                     };
                 case "prerelease":
                     if (arg.Length == 0) return SourcePicker(keyword, command);
                     var prereleaseSource = manager.Require(Repositories.Parse(arg));
+                    tail = tail.ToLowerInvariant();
                     if (tail is not ("on" or "off"))
                         return [Navigate(keyword, "Enable prereleases", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " on"),
                                 Navigate(keyword, "Stable releases only", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " off")];
@@ -126,8 +134,9 @@ public sealed class Main : IAsyncPlugin, IDisposable
             ("update all", "Update all", "Prepare unambiguous newer packages, then restart once."),
             ("install ", "Install from a repository", "Review and choose a release ZIP."),
             ("replace ", "Replace with a fork", "Explicit equal/older version replacement, with backup and two restarts."),
-            ("rollback ", "Rollback", "Restore the last backed-up older version."),
+            ("rollback ", "Rollback", "Restore the previously backed-up package."),
             ("resume ", "Resume rollback / replacement", "Install a pending package after restart."),
+            ("recover ", "Recover original backup", "Restore the original package if a pending operation cannot finish."),
             ("prerelease ", "Prerelease channel", "Enable or disable prereleases per repository."),
             ("asset ", "Asset filter", "Select release ZIPs by a bounded regular expression."),
             ("remove ", "Untrack repository", "Keep installed files and backups."),
@@ -148,10 +157,14 @@ public sealed class Main : IAsyncPlugin, IDisposable
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No matching tracked sources.", "add ")];
         return sources.Select(s =>
         {
-            string status = s.Pending != null ? "Pending " + s.Pending.Kind + " → " + s.Pending.Version :
+            try
+            {
+                string status = s.Pending != null ? "Pending " + s.Pending.Kind + " → " + s.Pending.Version :
                 manager.Modified(s.PluginId) ? "Restart required" : manager.Installed(s.PluginId)?.Version ?? "Not installed / unbound";
-            return Navigate(keyword, s.Name ?? s.Repo, s.Repo + " · " + status +
+                return Navigate(keyword, s.Name ?? s.Repo, s.Repo + " · " + status +
                 (s.Prerelease ? " · prereleases" : " · stable"), "source " + s.Repo);
+            }
+            catch (Exception ex) { return Info(s.Repo + " — unavailable", ex.Message); }
         }).ToList();
     }
 
@@ -202,6 +215,7 @@ public sealed class Main : IAsyncPlugin, IDisposable
         if (source.Pending != null)
         {
             results.Add(Navigate(keyword, "Pending " + source.Pending.Kind, source.Pending.Version + " — restart before resuming.", "resume " + repo, 200));
+            results.Add(Navigate(keyword, "Recover original backup", "Restore the original saved package if the plugin has been removed.", "recover " + repo, 90));
             results.Add(Navigate(keyword, "Cancel pending operation", "Only if the original plugin is still installed.", "cancel " + repo, 80));
             return results;
         }
