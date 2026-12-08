@@ -61,7 +61,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Test-Path "package/Restore/$rid/GitHubPluginManager.ProfileRestore.exe")) { throw "Missing $rid restore helper" }
           }
-          foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll')) {
+          foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll','LICENSE')) {
             if (-not (Test-Path -LiteralPath (Join-Path 'package' $entry) -PathType Leaf)) { throw "Missing $entry" }
           }
           if (Test-Path 'package/Flow.Launcher.Plugin.dll') { throw 'Package must not ship the host API assembly' }
@@ -72,7 +72,7 @@ jobs:
           Compress-Archive -Path 'package/*' -DestinationPath $zip -Force
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
           try {
-            foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll','Restore/win-x64/GitHubPluginManager.ProfileRestore.exe','Restore/win-arm64/GitHubPluginManager.ProfileRestore.exe')) {
+            foreach ($entry in @('plugin.json',$manifest.ExecuteFileName,$manifest.IcoPath,'GitHubPluginManager.Core.dll','LICENSE','Restore/win-x64/GitHubPluginManager.ProfileRestore.exe','Restore/win-arm64/GitHubPluginManager.ProfileRestore.exe')) {
               if (-not $archive.GetEntry($entry)) { throw "Missing archive entry: $entry" }
             }
             if ((Get-Item $zip).Length -gt 256MB) { throw 'Package exceeds manager archive limit' }

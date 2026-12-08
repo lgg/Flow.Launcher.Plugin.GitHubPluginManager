@@ -94,12 +94,13 @@ Move your plugin setup to another device, or keep a reusable configuration profi
 2. Select a plugin to inspect every discovered file or excluded folder in the details panel, including the reason it is excluded. Choose **Include all available settings** or **Choose / inspect files** to select individual files.
 3. Use **Review and save** to inspect exactly which plugins and settings files are included or omitted, then save JSON (plugins and preferences) or ZIP (including selected settings).
 
-| Settings status | Meaning |
+| Display | Meaning |
 | --- | --- |
-| Available (N) | Eligible files found; none included yet. |
-| Included (N/M) | Selected files out of the eligible total. |
+| Settings selected / available: 0 / 3 | Three eligible files found; none selected yet. |
+| Settings selected / available: 2 / 3 | Two of three eligible files selected for export. |
+| Excluded entries: 4 (1 folders) | Four excluded entries, including one folder whose contents were not scanned. |
 | None | No settings files found. |
-| Restricted | Files or the plugin source are excluded from migration. |
+| Restricted / Source excluded | Files or the plugin source are excluded from migration. |
 | Unavailable | The plugin or settings directory is unavailable. |
 
 The export table shows selected files out of the eligible total and a separate excluded-entry count. An excluded folder counts as one entry; its contents are not scanned. Known adapters for Runner Reborn, Window Manager and Web Search are recognized automatically when the selected files match their supported formats. Other eligible files use generic JSON migration. Settings remain opt-in; restricted files are not included.
