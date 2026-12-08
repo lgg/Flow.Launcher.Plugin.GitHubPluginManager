@@ -588,8 +588,21 @@ internal sealed partial class Manager
             {
                 EnsureUserPlugin(fresh!);
                 var backup=await MakeBackup(fresh!);
-                if(!await api.UpdatePluginAsync(fresh!,package,normalized))
-                    throw new InvalidOperationException("Flow rejected Store update. Backup retained: "+backup.FileName);
+                timeout.Token.ThrowIfCancellationRequested();
+                EnsureDestinationAvailable(manifest);
+                try
+                {
+                    if(!await api.UpdatePluginAsync(fresh!,package,normalized))
+                        throw new InvalidOperationException("Flow rejected Store update.");
+                }
+                catch(Exception ex)
+                {
+                    string retained = normalized;
+                    normalized = "";
+                    throw new InvalidOperationException("Store update failed; Flow may have partially applied it. Original backup: " +
+                        backup.FileName + "; validated new package: " + Path.GetFileName(retained) +
+                        ". Both are retained in the manager archive folder. Inspect the installation before retrying.",ex);
+                }
             }
             else if(!api.InstallPlugin(package,normalized))throw new InvalidOperationException("Flow Launcher refused native Store installation.");
         }

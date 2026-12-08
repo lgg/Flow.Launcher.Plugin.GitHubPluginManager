@@ -16,7 +16,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     private ReviewKey ReviewIdentity(string keyword,string command,Source? source) =>
         new(keyword,command,source,manager!.GitHub.CredentialGeneration,manager.Store.Revision);
     private bool IsCurrent(ReviewKey key) => manager != null &&
-        key.Credentials == manager.GitHub.CredentialGeneration && key.StateRevision == manager.Store.Revision;
+        key.Credentials == manager.GitHub.CredentialGeneration && key.StateRevision == manager.Store.Revision &&
+        (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
     private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
     public Main() { }
     internal Main(PluginInitContext ctx,Manager testManager)
@@ -447,6 +448,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     {
         try
         {
+            context.API.ShowMsg("Tracking GitHub source",repo + " · preparing release check.");
             await manager!.TrackForReview(repo);
             var source = manager.Require(repo);
             var key = ReviewIdentity(keyword,command + " " + repo,source);
@@ -465,7 +467,29 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         Task<List<Result>>? task = null;
         try
         {
-            var started = reviews.Start(key,work);
+            if (Volatile.Read(ref disposed) != 0) return;
+            if (!IsCurrent(key)) { NotifyInvalidated(keyword,key); return; }
+            var started = reviews.Start(key,async ct =>
+            {
+                var results = await work(ct);
+                foreach (var result in results)
+                {
+                    var action = result.Action;
+                    if (action == null) continue;
+                    result.Action = actionContext =>
+                    {
+                        var current = reviews.Find(key);
+                        if (!IsCurrent(key) || current?.IsCompletedSuccessfully != true ||
+                            !ReferenceEquals(current.Result,results))
+                        {
+                            NotifyInvalidated(keyword,key);
+                            return false;
+                        }
+                        return action(actionContext);
+                    };
+                }
+                return results;
+            });
             task = started.Task;
             if (!started.Started) return;
             context.API.ShowMsg("Checking GitHub",key.Command + " · waiting for release information.");

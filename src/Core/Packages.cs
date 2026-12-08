@@ -191,6 +191,7 @@ public static class Packages
         }
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int count = 0;
+        long diagnosticBytes = 0;
         bool Walk(string current)
         {
             foreach (var path in Directory.EnumerateFileSystemEntries(current))
@@ -206,10 +207,26 @@ public static class Packages
                         !(allowDiagnosticLogs && relative.Equals("logs",StringComparison.OrdinalIgnoreCase))) return false;
                     if (!Walk(path)) return false;
                 }
-                else if (!expectedFiles.Contains(relative) &&
-                    !(allowDiagnosticLogs && relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase) &&
-                        relative.Count(c => c == '/') == 1 && relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase)))
-                    return false;
+                else if (!expectedFiles.Contains(relative))
+                {
+                    if (!allowDiagnosticLogs || !relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase) ||
+                        relative.Count(c => c == '/') != 1 || !relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    using var log = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+                    if (log.Length > 2L*1024*1024 || (diagnosticBytes += log.Length) > 16L*1024*1024) return false;
+                    using var reader = new StreamReader(log,new System.Text.UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:false);
+                    char[] buffer = new char[4096];
+                    int read, total = 0;
+                    try
+                    {
+                        while ((read = reader.Read(buffer,0,buffer.Length)) != 0)
+                        {
+                            total += read;
+                            if (total > 2*1024*1024 || buffer.AsSpan(0,read).Contains('\0')) return false;
+                        }
+                    }
+                    catch (System.Text.DecoderFallbackException) { return false; }
+                }
             }
             return true;
         }

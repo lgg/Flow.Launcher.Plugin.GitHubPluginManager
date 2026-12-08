@@ -58,7 +58,8 @@ public static class PortableAssets
                 RequireIcon(ValidDimensions(image.Width,image.Height) && image.Data.Length == (long)image.Width*image.Height*4);
             }
         }
-        catch (InvalidOperationException ex) { throw new InvalidDataException("Raster icon cannot be decoded.",ex); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IndexOutOfRangeException or OverflowException)
+        { throw new InvalidDataException("Raster icon cannot be decoded.",ex); }
     }
     private static void RequireIcon(bool ok)
     {if(!ok)throw new InvalidDataException("Invalid or unsupported raster icon.");}
@@ -68,15 +69,17 @@ public static class PortableAssets
     private static void ValidateJpeg(byte[] b)
     {
         RequireIcon(b.Length>=12&&b[0]==0xff&&b[1]==0xd8);
-        int p=2,frames=0,scans=0;bool entropy=false;
+        int p=2,frames=0,scans=0;bool entropy=false,scanData=false;
         while(p<b.Length)
         {
-            if(entropy&&b[p]!=0xff){p++;continue;}
+            if(entropy&&b[p]!=0xff){scanData=true;p++;continue;}
             RequireIcon(b[p++]==0xff);
             while(p<b.Length&&b[p]==0xff)p++;
             RequireIcon(p<b.Length);
             int marker=b[p++];
-            if(entropy&&(marker==0||marker is >=0xd0 and <=0xd7))continue;
+            if(entropy&&marker==0){scanData=true;continue;}
+            if(entropy&&marker is >=0xd0 and <=0xd7)continue;
+            if(entropy)RequireIcon(scanData);
             entropy=false;
             if(marker==0xd9){RequireIcon(frames==1&&scans>0&&p==b.Length);return;}
             RequireIcon(marker!=0&&marker!=0xd8&&marker!=1&&marker is not (>=0xd0 and <=0xd7)&&p+2<=b.Length);
@@ -89,7 +92,7 @@ public static class PortableAssets
                 int components=b[p+7];
                 RequireIcon(ValidDimensions(w,h)&&components is 1 or 3 or 4&&n==8+components*3);
             }
-            if(marker==0xda){RequireIcon(frames==1&&++scans<=128&&n>=6);entropy=true;}
+            if(marker==0xda){RequireIcon(frames==1&&++scans<=128&&n>=6);entropy=true;scanData=false;}
             p+=n;
         }
         throw new InvalidDataException("JPEG has no complete end marker.");
