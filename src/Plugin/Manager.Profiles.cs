@@ -173,8 +173,8 @@ internal sealed partial class Manager
         if(string.Equals(plugin.Id,ownId,StringComparison.OrdinalIgnoreCase)&&PortableAssets.IsManager(plugin.Id))
         {
             var bytes=PortableManagerPreferences();
-            return new(null,[new(PortableAssets.ManagerTarget,bytes.Length,Profiles.Hash(bytes),true,null)],
-                "Generated preferences: update notifications and native plugin labels only. Tokens, source receipts, archives and journals are never exported.");
+            return new(null,[new(PortableAssets.ManagerTarget,bytes.Length,Profiles.Hash(bytes),true,null,IsGenerated:true)],
+                Note:"Generated preferences: update notifications and native plugin labels only. Tokens, source receipts, archives and journals are never exported.");
         }
         if(plugin.Source=="github"&&(plugin.Install==false||plugin.Management=="track"))
             return new(null,[],"Track-only sources do not migrate settings.",true);

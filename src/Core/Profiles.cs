@@ -187,7 +187,7 @@ public static class Profiles
             s.EndsWith(".log.json",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Log data is not portable.");
         if(!target.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!PortableAssets.IsIcon(pluginId,target))
-            throw new InvalidDataException("Unsupported file format; only JSON settings and approved PNG icon paths are portable.");
+            throw new InvalidDataException("Unsupported file format; only JSON settings and approved raster icon paths are portable.");
     }
     public static void ValidateSettingsBytes(byte[] data,string sha)
     {

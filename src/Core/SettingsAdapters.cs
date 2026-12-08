@@ -16,8 +16,8 @@ public static class SettingsAdapters
         {
             if(bytes.Length>Profiles.MaxFile||!Profiles.Hash(bytes).Equals(file.Sha256,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Icon size or checksum mismatch.");
-            try{PortableAssets.ValidatePng(bytes);}
-            catch(EndOfStreamException){throw new InvalidDataException("Truncated PNG icon.");}
+            try{PortableAssets.ValidateIcon(file.Target,bytes);}
+            catch(EndOfStreamException){throw new InvalidDataException("Truncated raster icon.");}
             return;
         }
         Profiles.ValidateSettingsBytes(bytes,file.Sha256);

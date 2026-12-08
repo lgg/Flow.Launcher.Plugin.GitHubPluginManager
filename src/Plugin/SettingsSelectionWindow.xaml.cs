@@ -12,8 +12,8 @@ public partial class SettingsSelectionWindow:Window
     {
         InitializeComponent();
         Heading.Text=pluginName+" · settings";
-        DirectoryLabel.Text=scan.Directory??"No accessible settings directory";
-        Diagnostic.Text=scan.Problem??"Choose files to export. Excluded folders are not scanned; excluded entries cannot be selected.";
+        DirectoryLabel.Text=scan.Directory??(scan.Files.Any(f=>f.IsGenerated)?"Generated configuration (no raw settings files)":"No accessible settings directory");
+        Diagnostic.Text=scan.Problem??scan.Note??"Choose files to export. Excluded folders are not scanned; excluded entries cannot be selected.";
         rows=scan.Files.Select(f=>new FileRow(f,selected.Contains(f))).ToArray();
         foreach(var row in rows)row.PropertyChanged+=(_,_)=>Refresh();
         FileRows.ItemsSource=rows;Refresh();

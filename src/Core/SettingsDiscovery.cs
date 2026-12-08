@@ -2,15 +2,15 @@ using System.Text.Json;
 
 namespace GitHubPluginManager.Core;
 
-public sealed record SettingsCandidate(string Target,long Size,string? Sha256,bool CustomAdapter,string? Restriction,bool IsDirectory=false,bool IsIcon=false)
+public sealed record SettingsCandidate(string Target,long Size,string? Sha256,bool CustomAdapter,string? Restriction,bool IsDirectory=false,bool IsIcon=false,bool IsGenerated=false)
 {
     public bool Allowed => Restriction==null && Sha256!=null;
-    public string Detail => Restriction ?? (IsIcon?"Portable PNG icon":CustomAdapter ? "Recognized custom adapter" : "Generic JSON settings");
+    public string Detail => Restriction ?? (IsGenerated?"Generated safe manager preferences":IsIcon?"Portable "+Path.GetExtension(Target).TrimStart('.').ToUpperInvariant()+" icon":CustomAdapter ? "Recognized custom adapter" : "Generic JSON settings");
     public string DisplayTarget => IsDirectory ? Target.TrimEnd('/')+"/" : Target;
     public string SizeLabel => IsDirectory||(!Allowed&&Size==0)?"—":Size<1024?$"{Size} B":$"{Size/1024.0:0.#} KiB";
 }
 
-public sealed record SettingsScan(string? Directory,SettingsCandidate[] Files,string? Problem=null,bool Restricted=false)
+public sealed record SettingsScan(string? Directory,SettingsCandidate[] Files,string? Problem=null,bool Restricted=false,string? Note=null)
 {
     public int Available => Files.Count(f=>f.Allowed);
     public int Blocked => Files.Count(f=>!f.Allowed);
@@ -97,6 +97,8 @@ public static class SettingsDiscovery
                         string hash=Profiles.Hash(bytes);
                         var setting=new ProfileSettings("settings/"+plugin.Id+"/"+relative,relative,hash);
                         bool icon=PortableAssets.IsIcon(plugin.Id,relative);
+                        if(icon&&!PortableAssets.IsIconDestination(plugin.Id,Path.GetFileName(root),relative))
+                            throw new InvalidDataException("Unknown icon settings directory.");
                         SettingsAdapters.Validate(plugin with{SettingsMode="settings"},setting,bytes);
                         bool custom=icon;
                         if(!icon&&SettingsAdapters.Supports(plugin.Id))

@@ -137,7 +137,7 @@ public partial class ProfilesPanel : UserControl
             string Preview(byte[] bytes)
             {
                 if(PortableAssets.IsIcon(row.Step.Plugin.Id,setting.Target))
-                    return $"PNG icon · {bytes.Length} bytes · SHA-256 {Profiles.Hash(bytes)}";
+                    return $"Raster icon · {bytes.Length} bytes · SHA-256 {Profiles.Hash(bytes)}";
                 const int limit=128*1024;
                 return System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(limit,bytes.Length)))+
                     (bytes.Length>limit?"\n[Preview truncated; inspect the original file before approving.]":"");
@@ -294,7 +294,7 @@ public partial class ProfilesPanel : UserControl
             var (setting,bytes)=await manager.ReadDiscoveredSetting(row.Plugin,candidate,token);
             document.AppendLine(setting.Target);
             if(PortableAssets.IsIcon(row.Plugin.Id,setting.Target))
-                document.AppendLine($"PNG icon · {bytes.Length} bytes · SHA-256 {Profiles.Hash(bytes)}");
+                document.AppendLine($"Raster icon · {bytes.Length} bytes · SHA-256 {Profiles.Hash(bytes)}");
             else
             {
                 const int limit=128*1024;
@@ -366,6 +366,7 @@ public partial class ProfilesPanel : UserControl
             document.AppendLine((row.Selected?"INCLUDE PLUGIN: ":"OMIT PLUGIN: ")+row.Name+" ("+row.Source+")");
             if(!row.Selected){document.AppendLine();continue;}
             if(row.Scan?.Problem!=null)document.AppendLine("  Scan note: "+row.Scan.Problem);
+            if(row.Scan?.Note!=null)document.AppendLine("  "+row.Scan.Note);
             if(row.Scan?.Files.Length is not >0)document.AppendLine("  No discovered settings entries.");
             foreach(var file in row.FileDetails)
                 document.AppendLine($"  {file.Status}: {file.Target} [{file.Size}] — {file.Reason}");
@@ -445,7 +446,7 @@ public partial class ProfilesPanel : UserControl
         public string ExcludedSummary=>Scan==null?"—":Scan.Restricted&&Scan.Blocked==0?"Source excluded":
             Scan.Blocked==0?"0":Scan.BlockedDirectories>0?$"{Scan.Blocked} ({Scan.BlockedDirectories} folders)":Scan.Blocked.ToString();
         public string SettingsDetail=>Scan==null?"Settings not scanned.":string.Join(" · ",
-            new[]{Scan.Directory,Scan.Problem,$"{Scan.Available} eligible files; {(Selected?Settings.Length:0)} included; {Scan.Blocked} excluded entries",
+            new[]{Scan.Directory,Scan.Problem,Scan.Note,$"{Scan.Available} eligible files; {(Selected?Settings.Length:0)} included; {Scan.Blocked} excluded entries",
                 Scan.BlockedDirectories>0?$"{Scan.BlockedDirectories} excluded folders not scanned":null,!Selected?"Plugin omitted from export":null}
             .Where(s=>!string.IsNullOrWhiteSpace(s)));
         public ExportFileDetail[] FileDetails=>Scan?.Files.Select(file=>new ExportFileDetail(file.DisplayTarget,file.SizeLabel,

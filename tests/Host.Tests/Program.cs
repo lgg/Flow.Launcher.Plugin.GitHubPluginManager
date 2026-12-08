@@ -139,7 +139,24 @@ try
     Check((await manager.DiscoverProfileSettings(new("external","External","manual",external.ID),default)).Restricted,"external plugin settings restricted");
     typeof(PluginMetadata).GetProperty(nameof(PluginMetadata.PluginSettingsDirectoryPath))!.SetValue(external,settingsRoot);
     Check((await manager.DiscoverProfileSettings(localProfile,default)).Restricted,"shared settings directory with another ID is restricted");
-    Check((await manager.DiscoverProfileSettings(new("self","Manager","github",Manager.SelfId,Manager.SelfRepo),default)).Restricted,"manager credentials excluded from discovery");
+    var selfEntry=new ProfilePlugin("self","Manager","github",Manager.SelfId,Manager.SelfRepo,"latest","managed");
+    var selfScan=await manager.DiscoverProfileSettings(selfEntry,default);
+    Check(selfScan.Available==1&&selfScan.Files.Single().IsGenerated&&selfScan.Files.Single().Target==PortableAssets.ManagerTarget,
+        "manager exports only generated allowlisted preferences");
+    var selfRead=await manager.ReadDiscoveredSetting(selfEntry,selfScan.Files.Single(),default);
+    var selfPrefs=PortableAssets.ParsePreferences(selfRead.Bytes);
+    var sourceSnapshot=manager.Store.Snapshot().ToArray();
+    var changedPrefs=PortableAssets.SerializePreferences(new(!selfPrefs.Watch,!selfPrefs.ShowLabels));
+    var selfSetting=selfRead.Setting with{Sha256=Profiles.Hash(changedPrefs)};
+    var selfProfile=new PortableProfile(1,"Manager settings",[selfEntry with{Settings=[selfSetting],SettingsMode="custom"}]);
+    var selfPlan=await manager.PlanProfile(selfProfile,default);
+    Check(selfPlan.Single().Action=="Review manager settings","manager preferences have an explicit apply action");
+    var selfBundle=new LoadedProfile(selfProfile,new Dictionary<string,byte[]>{{selfSetting.Path,changedPrefs}},"manager-fixture");
+    var selfResult=await manager.ApplyProfile(selfBundle,selfPlan,_=>{},default);
+    Check(selfResult.Single().Status=="Applied"&&manager.Store.PortablePreferences()==new PortableAssets.ManagerPreferences(!selfPrefs.Watch,!selfPrefs.ShowLabels)&&
+        manager.Store.Snapshot().SequenceEqual(sourceSnapshot),"manager preference apply does not alter source state");
+    Check((await manager.PlanProfile(selfProfile,default)).Single().Action=="Skip","manager preferences idempotent");
+    manager.Store.SetPortablePreferences(selfPrefs);
     flow.AdditionalLoaded.Clear();
     await Reject(() => manager.RunChecked(() => throw new InvalidOperationException("fixture error")),"workspace receives mutation failures");
     await Reject(() => manager.Remove(Manager.SelfRepo),"self source cannot be untracked");
