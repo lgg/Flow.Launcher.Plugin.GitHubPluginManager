@@ -3,8 +3,11 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Foreground="{DynamicResource Color05B}">
  <UserControl.Resources>
-  <Style TargetType="Button"><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="MinHeight" Value="32"/></Style>
-  <Style TargetType="TextBox"><Setter Property="Padding" Value="7"/><Setter Property="MinHeight" Value="32"/></Style>
+  <Style TargetType="Button"><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Setter Property="Background" Value="{DynamicResource Color02B}"/><Setter Property="BorderBrush" Value="{DynamicResource Color14B}"/><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,0,6,6"/><Setter Property="MinHeight" Value="32"/></Style>
+  <Style TargetType="TextBox"><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Setter Property="Background" Value="{DynamicResource Color02B}"/><Setter Property="BorderBrush" Value="{DynamicResource Color14B}"/><Setter Property="CaretBrush" Value="{DynamicResource Color05B}"/><Setter Property="Padding" Value="7"/><Setter Property="MinHeight" Value="32"/></Style>
+  <Style TargetType="DataGrid"><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Setter Property="RowBackground" Value="{DynamicResource Color01B}"/><Setter Property="AlternatingRowBackground" Value="{DynamicResource Color02B}"/><Setter Property="BorderBrush" Value="{DynamicResource Color14B}"/><Setter Property="GridLinesVisibility" Value="Horizontal"/><Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource Color14B}"/><Setter Property="RowHeaderWidth" Value="0"/></Style>
+  <Style TargetType="DataGridColumnHeader"><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Setter Property="Background" Value="{DynamicResource Color02B}"/><Setter Property="Padding" Value="8,6"/></Style>
+  <Style TargetType="DataGridCell"><Setter Property="Padding" Value="6"/><Setter Property="Foreground" Value="{DynamicResource Color05B}"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource Color13B}"/></Trigger></Style.Triggers></Style>
  </UserControl.Resources>
  <Grid>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -40,6 +43,7 @@
      </DataGrid>
      <WrapPanel Grid.Row="3" Margin="0,10,0,0">
       <Button x:Name="ApplyButton" Content="Apply selected" Click="Apply_Click" IsEnabled="False"/>
+      <Button Content="Inspect settings…" Click="InspectSettings_Click"/>
       <Button Content="Restore settings offline…" Click="Offline_Click"/>
       <Button Content="Resume offline restore" Click="ResumeOffline_Click"/>
       <Button Content="Restart Flow Launcher" Click="Restart_Click"/>
@@ -83,7 +87,7 @@
       <WrapPanel Margin="0,8,0,0"><Button Content="Save reference" Click="SaveReference_Click"/><Button Content="Remove selected" Click="RemoveReference_Click"/></WrapPanel>
      </StackPanel>
      <ListBox Grid.Row="1" x:Name="SavedRows" SelectionChanged="Saved_Changed" Margin="0,10,0,10">
-      <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4"><TextBlock Text="{Binding Name}" FontWeight="SemiBold"/><TextBlock Text="{Binding Location}" TextWrapping="Wrap"/><TextBlock Text="{Binding LastAppliedRevision}" Foreground="{DynamicResource Color04B}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
+      <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4"><TextBlock Text="{Binding Name}" FontWeight="SemiBold"/><TextBlock Text="{Binding Location}" TextWrapping="Wrap"/><TextBlock Text="{Binding LastAppliedRevision}" Foreground="{DynamicResource Color04B}" TextWrapping="Wrap"/><TextBlock Text="{Binding LastComparedRevision}" Foreground="{DynamicResource Color04B}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
      </ListBox>
      <Button Grid.Row="2" HorizontalAlignment="Left" Content="Compare selected profile" Click="LoadReference_Click"/>
     </Grid>

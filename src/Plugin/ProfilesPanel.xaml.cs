@@ -19,6 +19,7 @@ public partial class ProfilesPanel : UserControl
     private readonly ObservableCollection<ExportRow> export=[];
     private readonly Dictionary<string,byte[]> files=new(StringComparer.OrdinalIgnoreCase);
     private LoadedProfile? loaded;
+    private string? loadedLocation;
     private CancellationTokenSource? active;
     internal event Action<bool>? BusyChanged;
 
@@ -59,7 +60,8 @@ public partial class ProfilesPanel : UserControl
     private async Task Load(CancellationToken token)
     {
         loaded=null; plan.Clear(); ApplyButton.IsEnabled=false; PreviewHeader.Text="Loading profile…";
-        loaded=await manager.LoadProfile(Location.Text,token);
+        loadedLocation=Location.Text.Trim();
+        loaded=await manager.LoadProfile(loadedLocation,token);
         await Compare(token);
     }
     private void Compare_Click(object sender,RoutedEventArgs e)=>Run(Compare);
@@ -71,13 +73,23 @@ public partial class ProfilesPanel : UserControl
         foreach(var step in steps) plan.Add(new PlanRow(step));
         PreviewHeader.Text=loaded.Profile.Name+" · "+loaded.Revision+" · "+steps.Count+" entries · review each action";
         ApplyButton.IsEnabled=steps.Any(s=>s.Allowed);
+        if(loadedLocation!=null)
+        {
+            await manager.RunChecked(()=>{manager.RememberProfileComparison(loadedLocation,loaded.Revision,
+                steps.All(s=>s.Action is "Skip" or "Keep"));return Task.CompletedTask;});
+            RefreshSaved();
+        }
         Status.Text="Comparison complete. No installed files changed.";
     }
     private void Resume_Click(object sender,RoutedEventArgs e)=>Run(Resume);
     private async Task Resume(CancellationToken token)
     {
         loaded=await manager.ResumeProfile(token);
+        loadedLocation=manager.ResumeLocation();
         await Compare(token);
+        var selected=manager.ResumeSelection().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach(var row in plan)row.Selected=row.Step.Allowed&&selected.Contains(row.Step.Plugin.Key);
+        PlanRows.Items.Refresh();
     }
     private void Apply_Click(object sender,RoutedEventArgs e)=>Run(async token=>
     {
@@ -94,10 +106,36 @@ public partial class ProfilesPanel : UserControl
                 var row=plan.FirstOrDefault(x=>x.Step.Plugin.Key==result.Key);
                 if(row!=null) row.Result=result.Status+": "+result.Detail;
                 Status.Text=result.Status+" · "+result.Key;
-            },token);
+            },token,loadedLocation);
             Status.Text=results.Count(x=>x.Status=="Applied")+" applied · "+results.Count(x=>x.Status=="Failed")+" failed · "+results.Count(x=>x.Status=="Review")+" need review. Compare again after restarting.";
         });
         ApplyButton.IsEnabled=false;
+    });
+    private void InspectSettings_Click(object sender,RoutedEventArgs e)=>Run(async token=>
+    {
+        if(loaded==null||PlanRows.SelectedItem is not PlanRow row||row.Step.Plugin.Settings is not {Length:>0} settings)
+            throw new InvalidOperationException("Select a profile row with settings files.");
+        var root=manager.ProfileSettingsDirectory(row.Step.Plugin.Id??"");
+        var document=new System.Text.StringBuilder();
+        foreach(var setting in settings)
+        {
+            document.AppendLine(setting.Target).AppendLine("PROFILE:");
+            document.AppendLine(System.Text.Encoding.UTF8.GetString(loaded.Files[setting.Path])).AppendLine("LOCAL:");
+            string? path=root==null?null:Profiles.SafeLocalPath(root,setting.Target);
+            if(path!=null&&File.Exists(path))
+            {
+                await using var stream=File.OpenRead(path);
+                var bytes=await Profiles.ReadBoundedAsync(stream,Profiles.MaxFile,token);
+                document.AppendLine(System.Text.Encoding.UTF8.GetString(bytes));
+            }else document.AppendLine("(not present)");
+            document.AppendLine();
+        }
+        var viewer=new Window{Title="Settings review — "+row.Name,Width=850,Height=600,MinWidth=480,MinHeight=300,
+            Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Content=new TextBox{Text=document.ToString(),IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.NoWrap,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                FontFamily=new System.Windows.Media.FontFamily("Consolas"),Margin=new Thickness(10)}};
+        viewer.ShowDialog();
     });
     private void Offline_Click(object sender,RoutedEventArgs e)=>Run(async token=>
     {

@@ -12,7 +12,7 @@ public sealed record ProfilePlugin(string Key, string Name, string Source, strin
 public sealed record ProfileSettings(string Path,string Target,string Sha256);
 public sealed record PortableProfile(int SchemaVersion,string Name,ProfilePlugin[] Plugins,string[]? Extends = null);
 public sealed record LoadedProfile(PortableProfile Profile,IReadOnlyDictionary<string,byte[]> Files,string Revision);
-public sealed record ProfileReference(string Repository,string? Ref,string Path)
+public sealed record ProfileReference(string Repository,string? Ref,string Path,string[]? BlobTail = null)
 {
     public static ProfileReference Parse(string input)
     {
@@ -22,13 +22,17 @@ public sealed record ProfileReference(string Repository,string? Ref,string Path)
             if (!Uri.TryCreate(input,UriKind.Absolute,out var url) || url.Host != "github.com" ||
                 !url.IsDefaultPort || url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0)
                 throw new FormatException("Use a GitHub file URL, owner/repo or owner/repo@ref:path.");
+            var raw = input[(input.IndexOf("://",StringComparison.Ordinal)+3)..];
+            if (raw.Split('/').Select(Uri.UnescapeDataString).Any(s=>s is "." or ".."))
+                throw new FormatException("Invalid GitHub profile path.");
             var segments = url.AbsolutePath.Trim('/').Split('/');
             if (segments.Length == 2) return new(Repositories.Parse(input),null,"flow-profile.json");
             if (segments.Length < 5 || segments[2] != "blob")
                 throw new FormatException("Use a GitHub blob file URL.");
-            // Encoded slash refs are accepted; unencoded slash refs use explicit @ref:path syntax.
-            return Create(segments[0]+"/"+segments[1],Uri.UnescapeDataString(segments[3]),
-                string.Join('/',segments.Skip(4).Select(Uri.UnescapeDataString)));
+            var tail = segments.Skip(3).Select(Uri.UnescapeDataString).ToArray();
+            if(tail.Length>16)throw new FormatException("Use owner/repo@ref:path for deeply nested profiles.");
+            var reference=Create(segments[0]+"/"+segments[1],tail[0],string.Join('/',tail.Skip(1)));
+            return reference with { BlobTail=tail };
         }
         int at = input.IndexOf('@');
         if (at < 0) return new(Repositories.Parse(input),null,"flow-profile.json");
@@ -128,7 +132,7 @@ public static class Profiles
             else if (entry.Id == null || entry.Repository != null || entry.Management != null ||
                 entry.Prerelease != null || entry.AssetPattern != null)
                 throw new InvalidDataException("Non-GitHub sources require an ID and no GitHub policy.");
-            if (entry.Version != null && (entry.Version.Length > 200 || entry.Version.Any(char.IsControl) ||
+            if (entry.Version != null && (entry.Version.Length is < 1 or > 200 || entry.Version.Any(char.IsControl) ||
                 entry.Version != "latest" && entry.Source != "github" && Versions.Parse(entry.Version) == null))
                 throw new InvalidDataException("Invalid release policy.");
             var keywords = entry.ActionKeywords ?? [];
@@ -234,6 +238,8 @@ public static class Profiles
         foreach (var plugin in result.Plugins)
             foreach (var setting in plugin.Settings ?? [])
                 SettingsAdapters.Validate(plugin,setting,files[setting.Path]);
+        if (revision.StartsWith("local ",StringComparison.Ordinal))
+            revision="local@"+Hash(Serialize(result));
         return new(result,files,revision);
     }
     public static async Task<LoadedProfile> LoadLocalAsync(string file,CancellationToken token)

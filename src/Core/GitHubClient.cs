@@ -132,10 +132,31 @@ public sealed class GitHubClient : IDisposable
                 throw new InvalidDataException("Repository was renamed.");
             gitRef = metadata.RootElement.GetProperty("default_branch").GetString() ?? throw new InvalidDataException("Missing default branch.");
         }
-        using var commit = JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo+"/commits/"+Uri.EscapeDataString(gitRef)),Profiles.MaxFile,token));
-        string sha = commit.RootElement.GetProperty("sha").GetString() ?? "";
+        async Task<string> ResolveCommit(string value)
+        {
+            using var commit=JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo+"/commits/"+Uri.EscapeDataString(value)),Profiles.MaxFile,token));
+            return commit.RootElement.GetProperty("sha").GetString()??"";
+        }
+        string sha="", rootPath=reference.Path;
+        if(reference.BlobTail is {Length:>2} tail)
+        {
+            // GitHub blob URLs do not delimit refs containing slashes. Try longest valid ref first.
+            for(int count=Math.Min(tail.Length-1,8);count>=1;count--)
+            {
+                string candidate=string.Join('/',tail.Take(count));
+                try
+                {
+                    sha=await ResolveCommit(candidate);
+                    rootPath=Profiles.Relative(string.Join('/',tail.Skip(count)));
+                    break;
+                }
+                catch(HttpRequestException ex) when(ex.StatusCode==HttpStatusCode.NotFound) {}
+            }
+            if(sha.Length==0)throw new InvalidDataException("Unable to resolve blob URL. Use owner/repo@ref:path.");
+        }
+        else sha=await ResolveCommit(gitRef);
         if (sha.Length != 40 || !sha.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid commit SHA.");
-        return await Profiles.LoadAsync(reference.Path,async (path,ct) =>
+        return await Profiles.LoadAsync(rootPath,async (path,ct) =>
         {
             string encoded = string.Join('/',Profiles.Relative(path).Split('/').Select(Uri.EscapeDataString));
             var url = new Uri("https://api.github.com/repos/"+repo+"/contents/"+encoded+"?ref="+sha);
@@ -255,7 +276,7 @@ public sealed class GitHubClient : IDisposable
                 throw new HttpRequestException("GitHub API rate limit reached. Try again after the rate limit resets.");
             if (status == HttpStatusCode.Unauthorized) throw new HttpRequestException("GitHub rejected the token. Check or replace it in plugin settings.");
             if (status == HttpStatusCode.NotFound || status == HttpStatusCode.Forbidden)
-                throw new HttpRequestException($"GitHub returned HTTP {(int)status}. Check repository access, token Contents: Read permission and organization approval.");
+                throw new HttpRequestException($"GitHub returned HTTP {(int)status}. Check repository access, token Contents: Read permission and organization approval.",null,status);
             throw new HttpRequestException($"GitHub returned HTTP {(int)status} ({status}). Check the repository and network.");
         }
         throw new HttpRequestException("Too many GitHub redirects.");
