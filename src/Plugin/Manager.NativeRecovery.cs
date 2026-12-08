@@ -6,7 +6,7 @@ using System.Windows;
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
 internal sealed record NativeOperation(Pending Package,Backup? Original,string? OriginalDirectory,
-    string? Website,string? UrlSourceCode,string DownloadUrl,string? Author,string? Description,bool AwaitingRestart=false);
+    string? Website,string? UrlSourceCode,string DownloadUrl,string? Author,string? Description,bool AwaitingRestart=false,bool RestoreOriginal=false);
 
 internal sealed partial class Manager
 {
@@ -19,25 +19,39 @@ internal sealed partial class Manager
     internal NativeOperation? NativePendingFor(string id)
     {
         var op=ReadProfileState<NativeOperation>(NativeStateName(id));
-        if(op==null)return null;
+        if(op==null)
+        {
+            if(PathPresent(ProfileStatePath(NativeStateName(id))))throw new InvalidDataException("Native recovery journal contains no operation.");
+            return null;
+        }
         if(op.Package==null||!string.Equals(op.Package.PluginId,id,StringComparison.OrdinalIgnoreCase)||
-            op.Package.Kind is not ("install" or "update")||op.Package.Prior!=null||
+            op.Package.Kind is not ("install" or "update")||op.Package.Prior!=null||op.Package.AwaitingRestart||op.Package.RestoreOriginal||op.Package.OriginalDirectory!=null||
             BuiltInIds.Contains(id)||string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase)||
             !Uri.TryCreate(op.DownloadUrl,UriKind.Absolute,out var url)||url.Scheme!="https"||url.UserInfo.Length!=0||!url.IsDefaultPort||
             Versions.Parse(op.Package.Version)==null||
             (op.Package.Kind=="update"&&(op.Original==null||string.IsNullOrEmpty(op.OriginalDirectory)||!Packages.SafeComponent(op.OriginalDirectory)||
                 Versions.Parse(op.Original.Version) is not { } originalVersion || Versions.Parse(op.Package.Version)!<=originalVersion))||
-            (op.Package.Kind=="install"&&(op.Original!=null||op.OriginalDirectory!=null)))
+            (op.Package.Kind=="install"&&(op.Original!=null||op.OriginalDirectory!=null||op.RestoreOriginal)))
             throw new InvalidDataException("Invalid native recovery journal.");
         return op;
     }
 
-    internal NativeOperation[] NativeOperations()
+    internal NativeOperation[] NativeOperations(bool tolerateInvalid=false)
     {
         Directory.CreateDirectory(profileRoot);
-        return Directory.EnumerateFiles(profileRoot,"native-*.json")
-            .Select(path=>Path.GetFileNameWithoutExtension(path)[7..])
-            .Select(NativePendingFor).OfType<NativeOperation>().ToArray();
+        var operations=new List<NativeOperation>();
+        foreach(var path in Directory.EnumerateFiles(profileRoot,"native-*.json"))
+        {
+            try
+            {
+                if(NativePendingFor(Path.GetFileNameWithoutExtension(path)[7..]) is { } operation)operations.Add(operation);
+            }
+            catch(Exception ex) when(tolerateInvalid && ex is (IOException or InvalidDataException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or UnauthorizedAccessException))
+            {
+                api.LogWarn(nameof(Manager),"Cannot reconcile native journal "+Path.GetFileName(path)+": "+ex.Message);
+            }
+        }
+        return operations.ToArray();
     }
 
     private void SaveNativeOperation(NativeOperation operation)=>SaveProfileState(NativeStateName(operation.Package.PluginId),operation);
@@ -59,7 +73,7 @@ internal sealed partial class Manager
     private async Task<bool> NativeOriginalIntact(NativeOperation op,PluginMetadata? installed,Manifest target)
     {
         if(Modified(op.Package.PluginId)||PathPresent(Destination(target)))return false;
-        if(op.Original==null){EnsureNoOtherPackageDirectories(op.Package.PluginId);return installed==null;}
+        if(op.Original==null)return InitialInstallAbsent(target);
         if(installed==null||installed.Version!=op.Original.Version||
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(installed.PluginDirectory)).Equals(op.OriginalDirectory,StringComparison.OrdinalIgnoreCase))return false;
         EnsureUserPlugin(installed);
@@ -86,8 +100,7 @@ internal sealed partial class Manager
             throw new InvalidOperationException(clean?"Flow rejected native package without changing the original installation. Archives retained.":
                 "Native package may be partially installed. Journal and archives retained; restart and run ghpm native-resume "+op.Package.PluginId+".",ex);
         }
-        if(op.Package.Kind=="update")SaveNativeOperation(op with {AwaitingRestart=true});
-        else ClearNativeOperation(op);
+        SaveNativeOperation(op with {AwaitingRestart=true});
         RestartNotice("Native package ready",manifest.Name+" "+manifest.Version);
     }
 
@@ -110,18 +123,8 @@ internal sealed partial class Manager
 
     internal Task ResumeNative(string id)=>WithNativeOperation(id,async (op,manifest,input,installed)=>
     {
-        if(installed!=null&&installed.Version==manifest.Version)
-        {
-            EnsureUserPlugin(installed);
-            if((op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))||
-                !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(manifest))||
-                !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
-                throw new InvalidOperationException("Native package or original directory conflicts with recovery.");
-            EnsureNoOtherPackageDirectories(op.Package.PluginId,installed.PluginDirectory);
-            ClearNativeOperation(op);
-            api.ShowMsg("Recovery complete","Native package verified.");
-            return;
-        }
+        if(op.RestoreOriginal){await ResumeNativeOriginal(op,manifest,installed);return;}
+        if(installed!=null&&await TryFinalizeLoadedNative(op,manifest,input,installed))return;
         if(installed!=null&&!await NativeOriginalIntact(op,installed,manifest))
             throw new InvalidOperationException("Original native package changed. No files were removed.");
         if(installed==null&&op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))
@@ -135,6 +138,7 @@ internal sealed partial class Manager
 
     internal Task CancelNative(string id)=>WithNativeOperation(id,async (op,manifest,_,installed)=>
     {
+        if(op.RestoreOriginal)throw new InvalidOperationException("Original recovery was selected. Resume the saved direction.");
         if(!await NativeOriginalIntact(op,installed,manifest))
             throw new InvalidOperationException("Cannot cancel while native package files conflict with the original state.");
         ClearNativeOperation(op);
@@ -143,25 +147,15 @@ internal sealed partial class Manager
 
     internal Task RecoverNative(string id)=>WithNativeOperation(id,async (op,target,_,installed)=>
     {
+        if(op.RestoreOriginal){await ResumeNativeOriginal(op,target,installed);return;}
         if(op.Original is not { } backup||installed!=null||PathPresent(Destination(target))||
             op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))
             throw new InvalidOperationException("Original backup can only be restored when both package directories are absent.");
-        string input=VerifiedArchive(backup.FileName,backup.Sha256),normalized=NewArchive();
-        try
-        {
-            var manifest=await Task.Run(()=>Packages.Normalize(input,normalized));
-            if(manifest.ID!=op.Package.PluginId||manifest.Version!=backup.Version)
-                throw new InvalidDataException("Native original package identity changed.");
-            EnsureDestinationAvailable(manifest);
-            EnsureNoOtherPackageDirectories(manifest.ID);
-            if(api.ShowMsgBox("Restore original native package "+manifest.Name+" "+manifest.Version+"?","Native recovery",
-                MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-            if(!api.InstallPlugin(NativePackage(op,manifest,input),input))
-                throw new InvalidOperationException("Flow rejected original native package; journal retained.");
-            await VerifyStagedPackage(manifest,input);
-            ClearNativeOperation(op);
-            RestartNotice("Original native package restored",manifest.Name+" "+manifest.Version);
-        }
-        finally{DeleteTemporary(normalized);}
+        EnsureNoOtherPackageDirectories(op.Package.PluginId);
+        if(api.ShowMsgBox("Restore original native package "+op.Package.PluginId+" "+backup.Version+"?","Native recovery",
+            MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        var restoring=op with{RestoreOriginal=true,AwaitingRestart=false};
+        SaveNativeOperation(restoring);
+        await ResumeNativeOriginal(restoring,target,installed);
     });
 }

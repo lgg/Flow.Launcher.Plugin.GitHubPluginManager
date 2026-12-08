@@ -63,7 +63,7 @@ internal sealed partial class Manager
         catch (Exception ex)
         {
             bool unchanged=false;
-            try{unchanged=!Modified(manifest.ID)&&Installed(manifest.ID)==null&&!PathPresent(Destination(manifest));}
+            try{unchanged=InitialInstallAbsent(manifest);}
             catch(Exception checkError){api.LogWarn(nameof(Manager),"Cannot prove unchanged install state: "+checkError.GetType().Name);}
             if (unchanged)
             {
@@ -72,7 +72,7 @@ internal sealed partial class Manager
             }
             throw new InvalidOperationException("Installation may be partial. The saved package and journal are retained; restart and run ghpm resume "+staged.Repo+".",ex);
         }
-        Store.Put(staged with { Pending=null,Receipt=ReplacementReceipt(staged.Pending!) });
+        Store.Put(staged with { Pending=staged.Pending! with {AwaitingRestart=true} });
         if(notify) RestartNotice("Installation ready",manifest.Name+" "+manifest.Version);
     }
 
@@ -87,18 +87,9 @@ internal sealed partial class Manager
             if(manifest.ID!=pending.PluginId||manifest.Version!=pending.Version)
                 throw new InvalidDataException("Pending installation package identity has changed.");
             if(installed!=null)
-            {
-                EnsureUserPlugin(installed);
-                if(installed.Version!=pending.Version || !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)) ||
-                    !Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase) && PathPresent(Destination(manifest)))
-                    throw new InvalidOperationException("The installed files differ from the pending package. Resolve the conflict before resuming.");
-                EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
-                Store.Put(source with {Pending=null,Receipt=ReplacementReceipt(pending)});
-                api.ShowMsg("Recovery complete","Installed package verified.");
-                return;
-            }
+                throw new InvalidOperationException("The loaded files differ from the pending package. Resolve the conflict before resuming.");
             EnsureDestinationAvailable(manifest);
-            EnsureNoOtherPackageDirectories(manifest.ID);
+            if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent. Restart or resolve conflicts.");
             await CompleteInitialInstall(source,manifest,input,true);
         }
         finally { DeleteTemporary(normalized); }
@@ -117,20 +108,6 @@ internal sealed partial class Manager
             if (installed != null)
             {
                 EnsureUserPlugin(installed);
-                if (installed.Version == pending.Version &&
-                    await Task.Run(() => Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
-                {
-                    if(!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(Destination(manifest),StringComparison.OrdinalIgnoreCase)&&PathPresent(Destination(manifest)))
-                        throw new InvalidOperationException("The staged target directory also exists. Resolve the conflicting installation.");
-                    string originalDirectory = Path.Combine(pluginRoot,pending.Prior!.OriginalDirectory);
-                    if (!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(originalDirectory,StringComparison.OrdinalIgnoreCase) &&
-                        PathPresent(originalDirectory))
-                        throw new InvalidOperationException("The original plugin directory is still present. Resolve the conflicting installation before finalizing recovery.");
-                    EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
-                    Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
-                    api.ShowMsg("Recovery complete","The updated package is installed and verified.");
-                    return;
-                }
                 if (!await IsOriginalUpdateIntact(source,installed,manifest))
                     throw new InvalidOperationException("The update left conflicting or changed files. Inspect the old and new plugin directories; no files were removed. Both saved packages remain available.");
                 await CompleteForwardUpdate(source,installed,manifest,input,true);

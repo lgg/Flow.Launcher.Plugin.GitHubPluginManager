@@ -24,12 +24,18 @@ internal sealed partial class Manager
 {
     private readonly Dictionary<PluginMetadata,(string Original,string Applied)> labels = new(ReferenceEqualityComparer.Instance);
     private readonly ConcurrentDictionary<string,(Backup Receipt,string Directory,string Version)> verified = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record DisplayEvidence(Backup Receipt,string Directory,string Version,long Epoch,long Overflow,
+        long ArchiveLength,long ArchiveWrite,long ArchiveCreated,string PayloadStamp,bool IgnoreLogs,DateTimeOffset Checked);
+    private readonly ConcurrentDictionary<string,DisplayEvidence> displayEvidence=new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan DisplayVerificationLifetime=TimeSpan.FromSeconds(30);
     private readonly SemaphoreSlim labelGate = new(1,1);
     private Window? managerWindow;
     private FileSystemWatcher? packageWatcher;
     private long packageEpoch;
     private int refreshScheduled;
     private readonly ConcurrentDictionary<string,long> directoryEpochs=new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string,long> diagnosticEpochs=new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string,byte> invalidDisplay=new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string,byte> watchedDirectories=new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string,byte> dirtyDirectories=new(StringComparer.OrdinalIgnoreCase);
     private long watcherOverflow;
@@ -45,13 +51,31 @@ internal sealed partial class Manager
     {
         var all=UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata));
         IEnumerable<PluginMetadata> selected=source?.PluginId!=null?all.Where(p=>string.Equals(p.ID,source.PluginId,StringComparison.OrdinalIgnoreCase)):all;
-        var rows=selected.Select(p=>new
+        var bindings=Store.Snapshot();
+        IReadOnlyList<UserPlugin> catalog;
+        bool catalogAvailable=true;
+        try{catalog=api.GetPluginManifest()??[];}
+        catch(Exception){catalog=[];catalogAvailable=false;}
+        var rows=selected.Select(p=>
         {
-            p.ID,p.Version,p.Name,p.Website,p.PluginDirectory,
-            Modified=Modified(p.ID),
-            Epoch=string.IsNullOrEmpty(p.PluginDirectory)?0:DirectoryEpoch(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
+            var catalogRows=catalog.Where(c=>string.Equals(c.ID,p.ID,StringComparison.OrdinalIgnoreCase))
+                .Select(c=>new{c.UrlSourceCode,c.Website}).Distinct()
+                .OrderBy(c=>c.UrlSourceCode,StringComparer.Ordinal).ThenBy(c=>c.Website,StringComparer.Ordinal).ToArray();
+            var candidates=catalogRows.Select(c=>Inventory.Candidate(c.UrlSourceCode)??Inventory.Candidate(c.Website))
+                .Where(x=>x!=null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var candidate=Inventory.Candidate(p.Website,candidates.Length==1?candidates[0]:null);
+            bool relevant=source==null||source.PluginId!=null||string.Equals(candidate,source.Repo,StringComparison.OrdinalIgnoreCase);
+            var bound=relevant?bindings.SingleOrDefault(s=>s.PluginId!=null&&string.Equals(s.PluginId,p.ID,StringComparison.OrdinalIgnoreCase)):null;
+            return new
+            {
+                p.ID,p.Version,p.Name,p.Website,p.PluginDirectory,
+                Modified=Modified(p.ID),Candidate=candidate,Catalog=catalogRows,BoundRepo=bound?.Repo,
+                BindingRevision=relevant&&p.ID!=null?Store.PluginBindingRevision(p.ID):0,
+                Epoch=string.IsNullOrEmpty(p.PluginDirectory)?0:DirectoryEpoch(Path.TrimEndingDirectorySeparator(p.PluginDirectory)),
+                InvalidDisplay=!string.IsNullOrEmpty(p.PluginDirectory)&&invalidDisplay.ContainsKey(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
+            };
         }).OrderBy(p=>p.ID,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.PluginDirectory,StringComparer.OrdinalIgnoreCase);
-        return System.Text.Json.JsonSerializer.Serialize(new{Rows=rows,Overflow=Volatile.Read(ref watcherOverflow)});
+        return System.Text.Json.JsonSerializer.Serialize(new{Rows=rows,CatalogAvailable=catalogAvailable,Overflow=Volatile.Read(ref watcherOverflow)});
     }
 
     private void StartPackageWatcher()
@@ -67,7 +91,7 @@ internal sealed partial class Manager
             packageWatcher.Changed+=PackageChanged;
             packageWatcher.Created+=PackageChanged;
             packageWatcher.Deleted+=PackageChanged;
-            packageWatcher.Renamed+=(sender,args)=>{PackageChanged(sender,args);InvalidatePackageVerification(PackageDirectory(args.OldFullPath));};
+            packageWatcher.Renamed+=(sender,args)=>{PackageChanged(sender,args);var old=PackageDirectory(args.OldFullPath);if(old==null||!TryScheduleDiagnosticCheck(old,args.OldFullPath))InvalidatePackageVerification(old);};
             packageWatcher.Error+=(_,_)=>InvalidatePackageVerification(null);
             packageWatcher.EnableRaisingEvents=true;
         }
@@ -78,7 +102,27 @@ internal sealed partial class Manager
         }
     }
 
-    private void PackageChanged(object sender,FileSystemEventArgs args)=>InvalidatePackageVerification(PackageDirectory(args.FullPath));
+    private void PackageChanged(object sender,FileSystemEventArgs args)
+    {
+        var directory=PackageDirectory(args.FullPath);
+        if(directory!=null&&TryScheduleDiagnosticCheck(directory,args.FullPath))return;
+        InvalidatePackageVerification(directory);
+    }
+
+    private bool TryScheduleDiagnosticCheck(string directory,string path)
+    {
+        string relative=Path.GetRelativePath(directory,path).Replace('\\','/');
+        if(!relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase)||relative.Count(c=>c=='/')!=1||
+            !relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase))return false;
+        if(!displayEvidence.Values.Any(e=>e.IgnoreLogs&&SameDirectory(e.Directory,directory)))return false;
+        // A log-only event keeps the payload evidence, but its log policy must be checked again.
+        long epoch=Interlocked.Increment(ref packageEpoch);
+        diagnosticEpochs.AddOrUpdate(directory,epoch,(_,prior)=>Math.Max(prior,epoch));
+        foreach(var item in verified.Where(x=>SameDirectory(x.Value.Directory,directory)))verified.TryRemove(item.Key,out _);
+        dirtyDirectories[directory]=0;
+        SchedulePackageRefresh();
+        return true;
+    }
 
     private void InvalidatePackageVerification(string? directory)
     {
@@ -87,11 +131,14 @@ internal sealed partial class Manager
         {
             Interlocked.Exchange(ref watcherOverflow,epoch);
             verified.Clear();
+            displayEvidence.Clear();
+            diagnosticEpochs.Clear();
             foreach(var path in watchedDirectories.Keys)dirtyDirectories[path]=0;
         }
         else
         {
-            directoryEpochs[directory]=epoch;
+            directoryEpochs.AddOrUpdate(directory,epoch,(_,prior)=>Math.Max(prior,epoch));
+            foreach(var item in displayEvidence.Where(x=>SameDirectory(x.Value.Directory,directory)))displayEvidence.TryRemove(item.Key,out _);
             foreach(var item in verified.Where(x=>SameDirectory(x.Value.Directory,directory)))verified.TryRemove(item.Key,out _);
             if(!watchedDirectories.ContainsKey(directory))return;
             dirtyDirectories[directory]=0;
@@ -129,20 +176,77 @@ internal sealed partial class Manager
 
     internal bool IsManaged(PluginMetadata metadata, Source? source)
     {
+        return VerifyManaged(metadata,source,allowDisplayCache:false);
+    }
+
+    private bool VerifyManaged(PluginMetadata metadata,Source? source,bool allowDisplayCache)
+    {
         if (source?.Receipt is not { } receipt || source.Pending != null || Modified(metadata.ID) ||
             receipt.Version!=metadata.Version || !IsUserPlugin(metadata)) return false;
         var directory=Path.TrimEndingDirectorySeparator(metadata.PluginDirectory);
-        long epoch=DirectoryEpoch(directory),overflow=Volatile.Read(ref watcherOverflow);
+        long epoch=DirectoryEpoch(directory),overflow=Volatile.Read(ref watcherOverflow),diagnostics=diagnosticEpochs.GetValueOrDefault(directory);
         try
         {
-            if (Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),metadata.PluginDirectory,allowDiagnosticLogs:true) &&
-                Store.Find(source.Repo)==source && !Modified(metadata.ID) && epoch==DirectoryEpoch(directory) && overflow==Volatile.Read(ref watcherOverflow))
+            bool Stable()=>Store.Find(source.Repo)==source&&!Modified(metadata.ID)&&epoch==DirectoryEpoch(directory)&&overflow==Volatile.Read(ref watcherOverflow);
+            bool DisplayStable()=>Stable()&&diagnostics==diagnosticEpochs.GetValueOrDefault(directory);
+            bool Mark()
             {
+                if(!DisplayStable())return false;
                 verified[metadata.ID]=(receipt,metadata.PluginDirectory,metadata.Version);
-                if(epoch==DirectoryEpoch(directory)&&overflow==Volatile.Read(ref watcherOverflow))return true;
+                if(DisplayStable()){invalidDisplay.TryRemove(directory,out _);return true;}
+                verified.TryRemove(metadata.ID,out _);
+                return false;
+            }
+            bool RetryDisplay()
+            {
+                verified.TryRemove(metadata.ID,out _);
+                dirtyDirectories[directory]=0;
+                SchedulePackageRefresh();
+                return false;
+            }
+            bool canCache=packageWatcher!=null&&packageWatcher.EnableRaisingEvents;
+            EnsureArchiveRoot();
+            var archive=Path.Combine(archiveRoot,receipt.FileName);
+            (long Length,long Written,long Created) ArchiveStamp()
+            {
+                var info=new FileInfo(archive);
+                if(!info.Exists||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Saved archive unavailable.");
+                return (info.Length,info.LastWriteTimeUtc.Ticks,info.CreationTimeUtc.Ticks);
+            }
+            var stamp=ArchiveStamp();
+            if(allowDisplayCache&&canCache&&displayEvidence.TryGetValue(metadata.ID,out var evidence)&&
+                evidence.Receipt==receipt&&SameDirectory(evidence.Directory,directory)&&evidence.Version==metadata.Version&&
+                evidence.Epoch==epoch&&evidence.Overflow==overflow&&
+                (evidence.ArchiveLength,evidence.ArchiveWrite,evidence.ArchiveCreated)==stamp&&
+                DateTimeOffset.UtcNow-evidence.Checked<DisplayVerificationLifetime)
+            {
+                var current=Packages.DisplayPayloadStamp(directory,evidence.IgnoreLogs);
+                if(current==evidence.PayloadStamp&&ArchiveStamp()==stamp&&Stable())
+                    return Mark()||RetryDisplay();
+                // Invalid tree/log policy is enough to reject display evidence without reading payload bytes.
+                if(current==null&&evidence.IgnoreLogs&&Stable())
+                {
+                    if(!DisplayStable())return RetryDisplay();
+                    invalidDisplay[directory]=0;
+                    verified.TryRemove(metadata.ID,out _);
+                    return false;
+                }
+            }
+            string input=VerifiedArchive(receipt.FileName,receipt.Sha256);
+            bool ignoreLogs=canCache&&!Packages.ContainsPackagedLogs(input);
+            string? before=canCache?Packages.DisplayPayloadStamp(directory,ignoreLogs):null;
+            if(Packages.MatchesDirectory(input,directory,allowDiagnosticLogs:true)&&ArchiveStamp()==stamp&&Stable())
+            {
+                if(canCache&&before!=null&&before==Packages.DisplayPayloadStamp(directory,ignoreLogs)&&Stable())
+                    displayEvidence[metadata.ID]=new(receipt,directory,metadata.Version,epoch,overflow,stamp.Length,stamp.Written,stamp.Created,
+                        before,ignoreLogs,DateTimeOffset.UtcNow);
+                if(Mark())return true;
+                if(canCache)return RetryDisplay();
             }
         }
-        catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name); }
+        catch(Exception ex){api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name);}
+        displayEvidence.TryRemove(metadata.ID,out _);
+        if(epoch==DirectoryEpoch(directory)&&overflow==Volatile.Read(ref watcherOverflow)&&diagnostics==diagnosticEpochs.GetValueOrDefault(directory))invalidDisplay[directory]=0;
         if(verified.TryRemove(metadata.ID,out _)&&packageWatcher!=null)
         {
             dirtyDirectories[directory]=0;
@@ -198,19 +302,7 @@ internal sealed partial class Manager
                 string directory=metadata.PluginDirectory;
                 string canonical=Path.TrimEndingDirectorySeparator(directory);
                 if(dirty!=null&&!dirty.Contains(canonical))continue;
-                long epoch=DirectoryEpoch(canonical),overflow=Volatile.Read(ref watcherOverflow);
-                verified.TryRemove(metadata.ID,out _);
-                try
-                {
-                    var receipt = source.Receipt!;
-                    if (await Task.Run(() => Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),directory,allowDiagnosticLogs:true)) &&
-                        Store.Find(source.Repo) == source && !Modified(metadata.ID) && epoch==DirectoryEpoch(canonical)&&overflow==Volatile.Read(ref watcherOverflow))
-                    {
-                        verified[metadata.ID] = (receipt,directory,metadata.Version);
-                        if(epoch!=DirectoryEpoch(canonical)||overflow!=Volatile.Read(ref watcherOverflow))verified.TryRemove(metadata.ID,out _);
-                    }
-                }
-                catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot verify managed package " + metadata.ID + ": " + ex.GetType().Name); }
+                await Task.Run(()=>VerifyManaged(metadata,source,allowDisplayCache:true));
             }
             await OnUi(() =>
             {
@@ -294,7 +386,7 @@ internal sealed partial class Manager
             string status = !user ? location.Status : bound == null ?
                 (Modified(p.ID) ? "Restart required" : source != null ? "Bind required" : "Untracked") :
                 bound.Pending != null || Modified(p.ID) ? "Restart / recovery pending" :
-                IsManaged(p,bound) ? "Managed" : bound.Adopted ? "Managed (adopted)" : "Tracked";
+                VerifyManaged(p,bound,allowDisplayCache:true) ? "Managed" : bound.Adopted ? "Managed (adopted)" : "Tracked";
             result.Add(new(p.ID ?? "",p.Name ?? "(Unnamed plugin)",p.Version ?? "Unknown",repo,source,user,status,catalogRepo,CandidateRepo: candidate,Restriction: user ? null : location.Detail));
         }
         return result.OrderBy(p => p.Name,StringComparer.OrdinalIgnoreCase).ToList();
@@ -305,7 +397,7 @@ internal sealed partial class Manager
     {
         string name = source.Name ?? source.Repo;
         if (source.Pending is { } pending)
-            return new(name,"Recovery pending","Pending " + pending.Kind + " → " + pending.Version + " · restart / resume",150,"source");
+            return new(name,"Recovery pending",pending.RestoreOriginal?"Restore original → "+source.Backup!.Version+" · restart / resume":"Pending " + pending.Kind + " → " + pending.Version + " · restart / resume",150,"source");
         if (Modified(source.PluginId))
             return new(name,"Restart required","Restart Flow Launcher to load the changed plugin",140,"restart");
         if (source.PluginId != null)

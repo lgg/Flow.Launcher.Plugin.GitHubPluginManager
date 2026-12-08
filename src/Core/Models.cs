@@ -118,7 +118,7 @@ public static class Releases
 
 public sealed record Backup(string FileName, string Sha256, string Version, DateTimeOffset Created);
 public sealed record PriorUpdateBinding(string? PluginId, string? Name, Backup? Backup, string OriginalDirectory);
-public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind, PriorUpdateBinding? Prior = null, string? OriginalDirectory = null, bool AwaitingRestart = false);
+public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind, PriorUpdateBinding? Prior = null, string? OriginalDirectory = null, bool AwaitingRestart = false, bool RestoreOriginal = false);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,
     bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null, bool Adopted = false, string? ReleaseTag = null);
 public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true);
@@ -131,6 +131,8 @@ public sealed class StateStore
     private long revision;
     private long sourceRevision;
     private readonly Dictionary<string,long> repositoryRevisions=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,long> bindingRevisions=new(StringComparer.OrdinalIgnoreCase);
+    public long PluginBindingRevision(string id) { lock(gate)return bindingRevisions.GetValueOrDefault(id); }
     public long SourceRevision { get { lock (gate) return sourceRevision; } }
     public long RepositoryRevision(string repo)
     {
@@ -167,7 +169,7 @@ public sealed class StateStore
             !ValidArchive(pending.FileName,pending.Sha256) || Versions.Parse(pending.Version) == null)
             return false;
         if (pending.OriginalDirectory!=null && !Packages.SafeComponent(pending.OriginalDirectory))return false;
-        if (pending.AwaitingRestart && pending.Kind!="update")return false;
+        if (pending.RestoreOriginal && pending.Kind!="update")return false;
         if (pending.Kind == "install") return pending.Prior is { OriginalDirectory: "" } installPrior &&
             (installPrior.PluginId == source.PluginId || installPrior.PluginId == null && source.Receipt == null && !source.Adopted) &&
             installPrior.Backup == source.Backup;
@@ -243,6 +245,10 @@ public sealed class StateStore
                 foreach(var repo in previous.Keys.Union(following.Keys,StringComparer.OrdinalIgnoreCase))
                     if(previous.GetValueOrDefault(repo)!=following.GetValueOrDefault(repo))
                         repositoryRevisions[repo]=sourceRevision;
+                var oldBindings=state.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                var newBindings=next.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                foreach(var id in oldBindings.Keys.Union(newBindings.Keys,StringComparer.OrdinalIgnoreCase))
+                    if(oldBindings.GetValueOrDefault(id)!=newBindings.GetValueOrDefault(id))bindingRevisions[id]=sourceRevision;
             }
             state = next;
             revision++;

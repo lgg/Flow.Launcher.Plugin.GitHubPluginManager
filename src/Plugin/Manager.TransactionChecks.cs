@@ -15,26 +15,43 @@ internal sealed partial class Manager
     {
         if(!Directory.Exists(pluginRoot)||(File.GetAttributes(pluginRoot)&FileAttributes.ReparsePoint)!=0)
             throw new InvalidOperationException("User plugin root unavailable or redirected.");
+        var unknown=new List<string>();
         foreach(var dir in Directory.EnumerateDirectories(pluginRoot))
         {
             if(allowed!=null&&SameDirectory(dir,allowed))continue;
-            if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)continue;
+            if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0){unknown.Add(dir);continue;}
             var metadata=Path.Combine(dir,"plugin.json");
-            if(!File.Exists(metadata))continue;
+            if(!PathPresent(metadata))
+            {
+                // Nonempty directories without a readable manifest have unknown identity.
+                if(Directory.EnumerateFileSystemEntries(dir).Any())unknown.Add(dir);
+                continue;
+            }
             try
             {
-                if((File.GetAttributes(metadata)&FileAttributes.ReparsePoint)!=0||new FileInfo(metadata).Length>1024*1024)continue;
+                if((File.GetAttributes(metadata)&FileAttributes.ReparsePoint)!=0||new FileInfo(metadata).Length>1024*1024){unknown.Add(dir);continue;}
                 byte[] bytes=File.ReadAllBytes(metadata);
                 ReadOnlyMemory<byte> jsonBytes=bytes;
                 if(bytes.AsSpan().StartsWith(new byte[]{0xef,0xbb,0xbf}))jsonBytes=jsonBytes[3..];
                 using var json=JsonDocument.Parse(jsonBytes);
-                if(json.RootElement.ValueKind==JsonValueKind.Object&&json.RootElement.EnumerateObject().Any(x=>
-                    x.Name.Equals("ID",StringComparison.OrdinalIgnoreCase)&&x.Value.ValueKind==JsonValueKind.String&&
-                    string.Equals(x.Value.GetString(),id,StringComparison.OrdinalIgnoreCase)))
+                var ids=json.RootElement.ValueKind==JsonValueKind.Object
+                    ?json.RootElement.EnumerateObject().Where(x=>x.Name.Equals("ID",StringComparison.OrdinalIgnoreCase)).ToArray():[];
+                if(ids.Length!=1||ids[0].Value.ValueKind!=JsonValueKind.String||!Packages.ValidId(ids[0].Value.GetString()))
+                {unknown.Add(dir);continue;}
+                if(string.Equals(ids[0].Value.GetString(),id,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Another package directory for this ID remains on disk: "+dir);
             }
-            catch(JsonException){ /* Unrelated malformed manifests cannot identify a plugin. Known paths are checked separately. */ }
+            catch(JsonException){unknown.Add(dir);}
         }
+        if(unknown.Count!=0)
+            throw new InvalidOperationException("Cannot exclude a conflicting plugin: "+unknown.Count+" nonempty or linked directories have unknown identity. Inspect them before continuing: "+unknown[0]);
+    }
+
+    private bool InitialInstallAbsent(Manifest manifest)
+    {
+        if(Modified(manifest.ID)||Installed(manifest.ID)!=null||PathPresent(Destination(manifest)))return false;
+        EnsureNoOtherPackageDirectories(manifest.ID);
+        return true;
     }
 
     private async Task EnsureOriginalUnchanged(PluginMetadata existing,Backup backup,Source source,CancellationToken token)
@@ -74,47 +91,100 @@ internal sealed partial class Manager
         if(source.Backup is { } backup)await CheckArchive(backup.FileName,backup.Sha256);
     }
 
+    private void EnsureLoadedUnchanged(PluginMetadata installed)
+    {
+        var current=Installed(installed.ID);
+        if(Modified(installed.ID)||current==null||current.Version!=installed.Version||!SameDirectory(current.PluginDirectory,installed.PluginDirectory))
+            throw new InvalidOperationException("Loaded package changed during verification; review again.");
+    }
+
+    private async Task<bool> LoadedMatchesPackage(PluginMetadata installed,Manifest manifest,string archive,string? originalDirectory)
+    {
+        if(installed.Version!=manifest.Version||!string.Equals(installed.ID,manifest.ID,StringComparison.Ordinal))return false;
+        EnsureUserPlugin(installed);
+        if(!await Task.Run(()=>Packages.MatchesDirectory(archive,installed.PluginDirectory,allowDiagnosticLogs:true)))return false;
+        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
+        string target=Destination(manifest);
+        if(!SameDirectory(target,installed.PluginDirectory)&&PathPresent(target))
+            throw new InvalidOperationException("The staged target directory also exists.");
+        if(originalDirectory!=null)
+        {
+            string original=Path.Combine(pluginRoot,originalDirectory);
+            if(!SameDirectory(original,installed.PluginDirectory)&&PathPresent(original))
+                throw new InvalidOperationException("The original package directory remains on disk.");
+        }
+        EnsureLoadedUnchanged(installed);
+        return true;
+    }
+
+    private async Task<bool> TryFinalizeLoadedGitHub(Source source,PluginMetadata installed,string archive)
+    {
+        var pending=source.Pending!;
+        if(pending.RestoreOriginal)
+        {
+            await ResumeOriginalUpdate(source,installed);
+            return true;
+        }
+        if(installed.Version!=pending.Version)return false;
+        var manifest=await ReadRecoveryManifest(archive,pending.PluginId,pending.Version);
+        ValidateIdentity(source,manifest);
+        if(!await LoadedMatchesPackage(installed,manifest,archive,pending.Kind=="update"?pending.Prior!.OriginalDirectory:pending.OriginalDirectory))return false;
+        if(pending.Kind is "replace" or "rollback")await EnsureLegacyRecoveryPaths(source,pending,installed.PluginDirectory);
+        EnsureLoadedUnchanged(installed);
+        if(Require(source.Repo)!=source)throw new InvalidOperationException("Recovery journal changed while checking the loaded package.");
+        Store.Put(source with{Pending=null,Name=manifest.Name,Receipt=ReplacementReceipt(pending)});
+        api.ShowMsg("Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
+        return true;
+    }
+
+    private async Task<bool> TryFinalizeLoadedNative(NativeOperation operation,Manifest manifest,string archive,PluginMetadata installed)
+    {
+        if(operation.RestoreOriginal)
+        {
+            await ResumeNativeOriginal(operation,manifest,installed);
+            return true;
+        }
+        if(!await LoadedMatchesPackage(installed,manifest,archive,operation.OriginalDirectory))return false;
+        if(NativePendingFor(operation.Package.PluginId)!=operation)throw new InvalidOperationException("Native recovery journal changed during verification.");
+        ClearNativeOperation(operation);
+        api.ShowMsg("Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
+        return true;
+    }
+
     internal async Task ReconcileAfterStartup()
     {
         try
         {
             await RunChecked(async () =>
             {
-                foreach(var source in Store.Snapshot().Where(s=>s.Pending?.AwaitingRestart==true))
+                // A restart flag is useful for display but not proof: a crash can occur before it is saved.
+                // Startup only verifies loaded packages; installation and removal require explicit actions.
+                foreach(var source in Store.Snapshot().Where(s=>s.Pending!=null))
                 {
                     if(Modified(source.PluginId))continue;
                     try
                     {
                         var installed=Installed(source.PluginId);
-                        if(installed==null||installed.Version!=source.Pending!.Version)continue;
-                        EnsureUserPlugin(installed);
-                        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
-                        var expected=Path.Combine(pluginRoot,installed.Name+"-"+installed.Version);
-                        if(!SameDirectory(expected,installed.PluginDirectory)&&PathPresent(expected))continue;
-                        var old=Path.Combine(pluginRoot,source.Pending.Prior!.OriginalDirectory);
-                        if(!SameDirectory(old,installed.PluginDirectory)&&PathPresent(old))continue;
-                        var archive=VerifiedArchive(source.Pending.FileName,source.Pending.Sha256);
-                        if(!await Task.Run(()=>Packages.MatchesDirectory(archive,installed.PluginDirectory,allowDiagnosticLogs:true)))continue;
-                        Store.Put(source with{Pending=null,Receipt=ReplacementReceipt(source.Pending)});
+                        if(installed==null)continue;
+                        var pending=source.Pending!;
+                        if(!pending.RestoreOriginal&&installed.Version!=pending.Version)continue;
+                        await TryFinalizeLoadedGitHub(source,installed,VerifiedArchive(pending.FileName,pending.Sha256));
                     }
-                    catch(Exception ex){api.LogWarn(nameof(Manager),"Update still requires recovery: "+ex.Message);}
+                    catch(Exception ex){api.LogWarn(nameof(Manager),"Package still requires recovery: "+ex.Message);}
                 }
-                foreach(var op in NativeOperations().Where(n=>n.AwaitingRestart))
+                foreach(var op in NativeOperations(tolerateInvalid:true))
                 {
                     if(Modified(op.Package.PluginId))continue;
                     try
                     {
                         var installed=Installed(op.Package.PluginId);
-                        if(installed==null||installed.Version!=op.Package.Version)continue;
-                        EnsureUserPlugin(installed);
-                        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
-                        var expected=Path.Combine(pluginRoot,installed.Name+"-"+installed.Version);
-                        if(!SameDirectory(expected,installed.PluginDirectory)&&PathPresent(expected))continue;
-                        if(op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))continue;
-                        if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(op.Package.FileName,op.Package.Sha256),installed.PluginDirectory,allowDiagnosticLogs:true)))continue;
-                        ClearNativeOperation(op);
+                        if(installed==null||!op.RestoreOriginal&&installed.Version!=op.Package.Version)continue;
+                        await WithNativeOperation(op.Package.PluginId,async (saved,target,archive,loaded)=>
+                        {
+                            if(loaded!=null)await TryFinalizeLoadedNative(saved,target,archive,loaded);
+                        });
                     }
-                    catch(Exception ex){api.LogWarn(nameof(Manager),"Native update still requires recovery: "+ex.Message);}
+                    catch(Exception ex){api.LogWarn(nameof(Manager),"Native package still requires recovery: "+ex.Message);}
                 }
             });
         }

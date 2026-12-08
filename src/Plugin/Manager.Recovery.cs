@@ -47,6 +47,7 @@ internal sealed partial class Manager
         var installed = Installed(pending.PluginId);
         if (Modified(pending.PluginId)) throw new InvalidOperationException("Restart Flow Launcher before resuming.");
         var input = VerifiedArchive(pending.FileName, pending.Sha256);
+        if(installed!=null&&await TryFinalizeLoadedGitHub(source,installed,input))return;
         if (pending.Kind == "install")
         {
             await ResumeInitialInstall(source,installed,input);
@@ -54,7 +55,8 @@ internal sealed partial class Manager
         }
         if (pending.Kind == "update")
         {
-            await ResumeForwardUpdate(source,installed,input);
+            if(pending.RestoreOriginal)await ResumeOriginalUpdate(source,installed);
+            else await ResumeForwardUpdate(source,installed,input);
             return;
         }
         if (installed != null)
@@ -62,14 +64,6 @@ internal sealed partial class Manager
             EnsureUserPlugin(installed);
             EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
             await EnsureLegacyRecoveryPaths(source,pending,installed.PluginDirectory);
-            if (installed.Version == pending.Version &&
-                await Task.Run(() => Packages.MatchesDirectory(input, installed.PluginDirectory)))
-            {
-                Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
-                api.ShowMsg("Recovery complete", "The saved package is already installed and verified.");
-                return;
-            }
-
             var backup = source.Backup ?? throw new InvalidOperationException("The original backup is missing.");
             var original = VerifiedArchive(backup.FileName, backup.Sha256);
             if (installed.Version != backup.Version ||
@@ -94,7 +88,7 @@ internal sealed partial class Manager
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                 throw new InvalidOperationException("Flow rejected restoration. The pending archive is retained for retry.");
             await VerifyStagedPackage(manifest,normalized);
-            Store.Put(source with { Pending = null, Name = manifest.Name, PluginId = manifest.ID, Receipt = ReplacementReceipt(pending) });
+            Store.Put(source with { Pending = pending with {AwaitingRestart=true} });
             RestartNotice("Restoration ready", manifest.Name + " " + manifest.Version + ". Restart to load it.");
         }
         finally { DeleteTemporary(normalized); }
@@ -104,6 +98,11 @@ internal sealed partial class Manager
     {
         var source = Require(repo);
         if (source.Pending == null) throw new InvalidOperationException("No pending operation.");
+        if(source.Pending.Kind=="update"&&source.Pending.RestoreOriginal)
+        {
+            await Resume(repo);
+            return;
+        }
         if (Installed(source.PluginId) != null || Modified(source.PluginId))
             throw new InvalidOperationException("Restart after removal before recovering the original package.");
         if (source.Pending.Kind=="install") throw new InvalidOperationException("A first installation has no original package to recover. Resume or cancel it.");
@@ -136,21 +135,20 @@ internal sealed partial class Manager
                 string originalPath = Path.Combine(pluginRoot,source.Pending.Prior!.OriginalDirectory);
                 if (PathPresent(originalPath))
                     throw new InvalidOperationException("The original plugin directory remains on disk but is not loaded. Resolve it before restoring the backup.");
-                if (!api.InstallPlugin(ToUserPlugin(manifest,repo,normalized),normalized))
-                    throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
-                await VerifyStagedPackage(manifest,normalized);
-                Store.Put(BeforeForwardUpdate(source));
-                RestartNotice("Original package restored",manifest.Name + " " + manifest.Version);
+                var restoring=source with {Pending=source.Pending with {RestoreOriginal=true,AwaitingRestart=false}};
+                Store.Put(restoring);
+                await ResumeOriginalUpdate(restoring,null);
                 return;
             }
             await EnsureLegacyRecoveryPaths(source,source.Pending,null);
-            Store.Put(source with { Pending = ToPending(normalized, manifest, "rollback") with { OriginalDirectory=source.Pending.OriginalDirectory } });
+            var recovery=ToPending(normalized, manifest, "rollback") with { OriginalDirectory=source.Pending.OriginalDirectory };
+            Store.Put(source with { Pending = recovery });
             string saved = normalized;
             normalized = "";
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, saved), saved))
                 throw new InvalidOperationException("Flow rejected recovery. The recovery journal is retained.");
             await VerifyStagedPackage(manifest,saved);
-            Store.Put(source with { Pending = null, Name = manifest.Name, Receipt = null });
+            Store.Put(source with { Pending = recovery with {AwaitingRestart=true} });
             RestartNotice("Original package restored", manifest.Name + " " + manifest.Version);
         }
         finally { DeleteTemporary(normalized); }
@@ -168,8 +166,7 @@ internal sealed partial class Manager
             {
                 var target=await Task.Run(()=>Packages.Normalize(VerifiedArchive(source.Pending.FileName,source.Pending.Sha256),normalized));
                 ValidateIdentity(source,target);
-                if(target.ID!=source.Pending.PluginId||target.Version!=source.Pending.Version||installed!=null||
-                    Modified(source.PluginId)||PathPresent(Destination(target)))
+                if(target.ID!=source.Pending.PluginId||target.Version!=source.Pending.Version||!InitialInstallAbsent(target))
                     throw new InvalidOperationException("Cannot cancel while any installation files remain. Resolve the conflict or resume first.");
                 Store.Put(BeforeForwardUpdate(source));
                 api.ShowMsg("Pending installation cleared","Saved package retained.");
@@ -177,6 +174,7 @@ internal sealed partial class Manager
             }
             finally { DeleteTemporary(normalized); }
         }
+        if(source.Pending.RestoreOriginal)throw new InvalidOperationException("Original recovery was selected. Resume it rather than canceling the saved direction.");
         if (installed == null || Modified(source.PluginId))
             throw new InvalidOperationException("Cannot cancel while the original plugin is absent or awaiting restart. Resume instead.");
         if (source.Pending.Kind == "update")

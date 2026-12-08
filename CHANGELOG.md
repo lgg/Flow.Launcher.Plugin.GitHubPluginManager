@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.8
+
+- Persist original-backup recovery intent for GitHub and native Store updates before installation; resume in the saved direction and verify the original after restart.
+- Share absence checks across initial installation, cancellation, and recovery; report nonempty or linked directories of unknown identity without deleting them.
+- Include related plugin binding revisions and catalog candidates in launcher review validity.
+- Separate bounded display verification evidence from strict package checks; independently validate permitted unpackaged diagnostic logs while retaining full archive and payload checks for operations.
+- Finalize all installation, update, replacement and rollback journals only after verifying the loaded target; share startup and resume verification, including interruptions before saving the restart flag.
+- Isolate corrupt native journals during reconciliation and snapshot native catalog metadata for profile previews; scope inspected profile manifests to the credential generation.
+- Add regressions for interrupted original recovery and installation, relocated or unidentified directories, changed bindings/catalog candidates, and diagnostic log stamps.
+
 ## 1.5.7
 
 - Persist offline rollback direction before any rollback writes and refuse applying in the opposite direction after interruption.

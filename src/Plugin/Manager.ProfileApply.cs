@@ -71,7 +71,8 @@ internal sealed partial class Manager
     private static bool SameSettings(IReadOnlyDictionary<string,string?>? a,IReadOnlyDictionary<string,string?>? b) =>
         a==null?b==null:b!=null&&a.Count==b.Count&&a.All(x=>b.TryGetValue(x.Key,out var hash)&&string.Equals(x.Value,hash,StringComparison.OrdinalIgnoreCase));
     private static bool SameCatalog(UserPlugin? a,UserPlugin? b) =>
-        a==null?b==null:b!=null&&a.ID==b.ID&&a.Version==b.Version&&a.UrlDownload==b.UrlDownload;
+        a==null?b==null:b!=null&&a.ID==b.ID&&a.Version==b.Version&&a.UrlDownload==b.UrlDownload&&
+            a.Name==b.Name&&a.Website==b.Website&&a.UrlSourceCode==b.UrlSourceCode&&a.Author==b.Author&&a.Description==b.Description;
     internal string[] ResumeSelection()=>ReadProfileState<ProfileJournal>("last-apply.json")?.Selected??[];
     internal string? ResumeLocation()=>ReadProfileState<ProfileJournal>("last-apply.json")?.Location;
     internal async Task<LoadedProfile> ResumeProfile(CancellationToken token)
@@ -193,9 +194,17 @@ internal sealed partial class Manager
                 fresh=current;
             }
             EnsureDestinationAvailable(manifest);
-            EnsureNoOtherPackageDirectories(manifest.ID,fresh?.PluginDirectory);
+            if(fresh==null)
+            {
+                if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent.");
+            }
+            else EnsureNoOtherPackageDirectories(manifest.ID,fresh.PluginDirectory);
             if(backup!=null&&!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),fresh!.PluginDirectory),token))
                 throw new InvalidOperationException("Native original package changed after backup.");
+            timeout.Token.ThrowIfCancellationRequested();
+            if(!SameCatalog(item,StoreCatalog(entry.Id!))||Modified(manifest.ID)||
+                Store.Snapshot().Any(s=>string.Equals(s.PluginId,manifest.ID,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Native catalog or binding changed before staging; compare again.");
             var pending=new NativeOperation(ToPending(normalized,manifest,update?"update":"install"),backup,originalDirectory,
                 item.Website,item.UrlSourceCode,item.UrlDownload,item.Author,item.Description);
             SaveNativeOperation(pending);
