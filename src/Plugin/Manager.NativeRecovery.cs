@@ -28,31 +28,42 @@ internal sealed partial class Manager
             op.Package.Kind is not ("install" or "update")||op.Package.Prior!=null||op.Package.AwaitingRestart||op.Package.RestoreOriginal||op.Package.OriginalDirectory!=null||
             BuiltInIds.Contains(id)||string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase)||
             !Uri.TryCreate(op.DownloadUrl,UriKind.Absolute,out var url)||url.Scheme!="https"||url.UserInfo.Length!=0||!url.IsDefaultPort||
-            Versions.Parse(op.Package.Version)==null||
+            !ValidNativeArchive(op.Package.FileName,op.Package.Sha256)||Versions.Parse(op.Package.Version)==null||
             (op.Package.Kind=="update"&&(op.Original==null||string.IsNullOrEmpty(op.OriginalDirectory)||!Packages.SafeComponent(op.OriginalDirectory)||
-                Versions.Parse(op.Original.Version) is not { } originalVersion || Versions.Parse(op.Package.Version)!<=originalVersion))||
+                !ValidNativeArchive(op.Original.FileName,op.Original.Sha256)||Versions.Parse(op.Original.Version) is not { } originalVersion || Versions.Parse(op.Package.Version)!<=originalVersion))||
             (op.Package.Kind=="install"&&(op.Original!=null||op.OriginalDirectory!=null||op.RestoreOriginal)))
             throw new InvalidDataException("Invalid native recovery journal.");
         return op;
     }
 
-    internal NativeOperation[] NativeOperations(bool tolerateInvalid=false)
+    private static bool ValidNativeArchive(string? name,string? hash)=>name!=null&&name.EndsWith(".zip",StringComparison.Ordinal)&&
+        Guid.TryParseExact(name[..^4],"N",out _)&&hash is {Length:64}&&hash.All(Uri.IsHexDigit);
+
+    internal sealed record NativeJournalEntry(string FileName,NativeOperation? Operation,string? Error);
+
+    internal NativeJournalEntry[] NativeJournals()
     {
         Directory.CreateDirectory(profileRoot);
-        var operations=new List<NativeOperation>();
-        foreach(var path in Directory.EnumerateFiles(profileRoot,"native-*.json"))
+        var entries=new List<NativeJournalEntry>();
+        foreach(var path in Directory.EnumerateFiles(profileRoot,"native-*.json").OrderBy(p=>p,StringComparer.OrdinalIgnoreCase))
         {
+            string name=Path.GetFileName(path);
             try
             {
-                if(NativePendingFor(Path.GetFileNameWithoutExtension(path)[7..]) is { } operation)operations.Add(operation);
+                var operation=NativePendingFor(Path.GetFileNameWithoutExtension(path)[7..])
+                    ??throw new InvalidDataException("Journal disappeared while scanning.");
+                entries.Add(new(name,operation,null));
             }
-            catch(Exception ex) when(tolerateInvalid && ex is (IOException or InvalidDataException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or UnauthorizedAccessException))
+            catch(Exception ex) when(ex is (IOException or InvalidDataException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or UnauthorizedAccessException))
             {
-                api.LogWarn(nameof(Manager),"Cannot reconcile native journal "+Path.GetFileName(path)+": "+ex.Message);
+                entries.Add(new(name,null,ex.GetType().Name));
+                api.LogWarn(nameof(Manager),"Cannot read native journal "+name+": "+ex.GetType().Name);
             }
         }
-        return operations.ToArray();
+        return entries.ToArray();
     }
+
+    internal NativeOperation[] NativeOperations()=>NativeJournals().Select(e=>e.Operation).OfType<NativeOperation>().ToArray();
 
     private void SaveNativeOperation(NativeOperation operation)=>SaveProfileState(NativeStateName(operation.Package.PluginId),operation);
     private void ClearNativeOperation(NativeOperation operation)=>File.Delete(ProfileStatePath(NativeStateName(operation.Package.PluginId)));
@@ -79,7 +90,7 @@ internal sealed partial class Manager
         EnsureUserPlugin(installed);
         EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
         var original=VerifiedArchive(op.Original.FileName,op.Original.Sha256);
-        return await Task.Run(()=>Packages.MatchesDirectory(original,installed.PluginDirectory));
+        return await Task.Run(()=>Packages.MatchesDirectory(original,installed.PluginDirectory,allowDiagnosticLogs:op.Original.AllowDiagnosticLogs));
     }
 
     private async Task CompleteNativeOperation(NativeOperation op,Manifest manifest,PluginMetadata? existing,string archive)

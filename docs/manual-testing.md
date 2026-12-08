@@ -75,3 +75,10 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 
 - For every install/update/replace/rollback path, interrupt after the host stages the exact package but before the journal records AwaitingRestart. On restart, verify the loaded package and absence of conflicting folders; do not install or uninstall anything automatically. Corrupt the staged payload and verify the journal remains pending. Repeat for native installation and a separate corrupt native journal: other valid journals must still finalize.
 - Change a native catalog object's download URL in place between preview and apply, keeping its ID/version unchanged. The reviewed action must require a new comparison and must not download or install the replacement URL.
+
+## Review responsiveness and diagnostic backups (1.5.9)
+
+- Open `ghpm version`, `prerelease`, and `asset` during a slow label verification. Selecting and saving policy must not wait for an inventory scan or issue a GitHub request. Leave the launcher open during `source`; results must replace the progress row, including when a changed package is first detected by the review itself.
+- Append ordinary diagnostics during an interrupted GitHub or native update. Resume must accept changed permitted runtime logs while still checking all backed-up files. Verify a known packaged log and a binary file disguised as a log remain in the backup.
+- Place an invalid native journal beside a valid one; each of the three native recovery commands must list both the valid action and the non-destructive diagnostic. Direct recovery of the corrupt entry must fail closed.
+- On a real Flow installation, test large installed plugins (including Liquid Glass Pro) and sustained logging. If the UI hangs, collect Flow's diagnostic log and a process dump; the host-contract tests do not reproduce the real WPF/Windows rendering environment.

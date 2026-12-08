@@ -24,7 +24,7 @@ internal sealed partial class Manager
         if (staged.Backup is not { } backup || existing.Version != backup.Version) return false;
         EnsureNoOtherPackageDirectories(existing.ID,existing.PluginDirectory);
         var archive = VerifiedArchive(backup.FileName,backup.Sha256);
-        return await Task.Run(() => Packages.MatchesDirectory(archive,existing.PluginDirectory));
+        return await Task.Run(() => Packages.MatchesDirectory(archive,existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs));
     }
 
     private async Task CompleteForwardUpdate(Source staged,PluginMetadata existing,Manifest manifest,string package,bool notify)

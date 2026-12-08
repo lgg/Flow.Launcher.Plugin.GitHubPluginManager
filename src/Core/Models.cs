@@ -116,7 +116,7 @@ public static class Releases
     }
 }
 
-public sealed record Backup(string FileName, string Sha256, string Version, DateTimeOffset Created);
+public sealed record Backup(string FileName, string Sha256, string Version, DateTimeOffset Created, bool AllowDiagnosticLogs = false);
 public sealed record PriorUpdateBinding(string? PluginId, string? Name, Backup? Backup, string OriginalDirectory);
 public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind, PriorUpdateBinding? Prior = null, string? OriginalDirectory = null, bool AwaitingRestart = false, bool RestoreOriginal = false);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,

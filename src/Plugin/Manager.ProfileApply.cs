@@ -199,7 +199,7 @@ internal sealed partial class Manager
                 if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent.");
             }
             else EnsureNoOtherPackageDirectories(manifest.ID,fresh.PluginDirectory);
-            if(backup!=null&&!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),fresh!.PluginDirectory),token))
+            if(backup!=null&&!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),fresh!.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs),token))
                 throw new InvalidOperationException("Native original package changed after backup.");
             timeout.Token.ThrowIfCancellationRequested();
             if(!SameCatalog(item,StoreCatalog(entry.Id!))||Modified(manifest.ID)||

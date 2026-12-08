@@ -47,7 +47,7 @@ internal sealed partial class Manager
         return Path.Combine(pluginRoot,relative.Split(Path.DirectorySeparatorChar)[0]);
     }
 
-    internal string ReviewLocalState(Source? source)
+    internal string ReviewLocalState(Source? source,bool includePresentation=false)
     {
         var all=UniqueMetadata(api.GetAllPlugins().Select(p=>p.Metadata));
         IEnumerable<PluginMetadata> selected=source?.PluginId!=null?all.Where(p=>string.Equals(p.ID,source.PluginId,StringComparison.OrdinalIgnoreCase)):all;
@@ -72,7 +72,7 @@ internal sealed partial class Manager
                 Modified=Modified(p.ID),Candidate=candidate,Catalog=catalogRows,BoundRepo=bound?.Repo,
                 BindingRevision=relevant&&p.ID!=null?Store.PluginBindingRevision(p.ID):0,
                 Epoch=string.IsNullOrEmpty(p.PluginDirectory)?0:DirectoryEpoch(Path.TrimEndingDirectorySeparator(p.PluginDirectory)),
-                InvalidDisplay=!string.IsNullOrEmpty(p.PluginDirectory)&&invalidDisplay.ContainsKey(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
+                InvalidDisplay=includePresentation&&!string.IsNullOrEmpty(p.PluginDirectory)&&invalidDisplay.ContainsKey(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
             };
         }).OrderBy(p=>p.ID,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.PluginDirectory,StringComparer.OrdinalIgnoreCase);
         return System.Text.Json.JsonSerializer.Serialize(new{Rows=rows,CatalogAvailable=catalogAvailable,Overflow=Volatile.Read(ref watcherOverflow)});
@@ -356,9 +356,14 @@ internal sealed partial class Manager
         return Task.CompletedTask;
     }
 
-    internal List<InventoryRow> LocalInventory()=>LocalInventoryFor(null);
+    private bool HasVerifiedLabel(PluginMetadata metadata,Source source)=>
+        source.Receipt is { } receipt&&verified.TryGetValue(metadata.ID,out var match)&&match.Receipt==receipt&&
+        match.Directory==metadata.PluginDirectory&&match.Version==metadata.Version;
 
-    internal List<InventoryRow> LocalInventoryFor(Source? relevant)
+    internal List<InventoryRow> LocalInventory()=>LocalInventoryFor(null);
+    internal List<InventoryRow> LocalInventory(bool verifyPayload)=>LocalInventoryFor(null,verifyPayload);
+
+    internal List<InventoryRow> LocalInventoryFor(Source? relevant,bool verifyPayload=true)
     {
         var sources = Store.Snapshot();
         IReadOnlyList<UserPlugin> catalog;
@@ -368,10 +373,6 @@ internal sealed partial class Manager
         foreach (var group in UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata)).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase))
         {
             var p = group.First();
-            var location = group.Count() > 1 && Packages.ValidId(p.ID)
-                ? new PluginLocation("Duplicate ID",group.Count() + " loaded plugin records share ID " + p.ID + ". Resolve the ID conflict before managing.")
-                : ClassifyLocation(p);
-            bool user = location.Allowed;
             var catalogRepos = catalog.Where(c => string.Equals(c.ID,p.ID,StringComparison.OrdinalIgnoreCase))
                 .Select(c => Inventory.Candidate(c.UrlSourceCode) ?? Inventory.Candidate(c.Website))
                 .Where(x => x != null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -382,11 +383,15 @@ internal sealed partial class Manager
             if(relevant!=null && (relevant.PluginId!=null
                 ? !string.Equals(p.ID,relevant.PluginId,StringComparison.OrdinalIgnoreCase)
                 : !string.Equals(candidate,relevant.Repo,StringComparison.OrdinalIgnoreCase)))continue;
+            var location = group.Count() > 1 && Packages.ValidId(p.ID)
+                ? new PluginLocation("Duplicate ID",group.Count() + " loaded plugin records share ID " + p.ID + ". Resolve the ID conflict before managing.")
+                : ClassifyLocation(p);
+            bool user = location.Allowed;
             var source = bound ?? sources.FirstOrDefault(s => s.Repo == repo && s.PluginId == null);
             string status = !user ? location.Status : bound == null ?
                 (Modified(p.ID) ? "Restart required" : source != null ? "Bind required" : "Untracked") :
                 bound.Pending != null || Modified(p.ID) ? "Restart / recovery pending" :
-                VerifyManaged(p,bound,allowDisplayCache:true) ? "Managed" : bound.Adopted ? "Managed (adopted)" : "Tracked";
+                (verifyPayload?VerifyManaged(p,bound,allowDisplayCache:true):HasVerifiedLabel(p,bound)) ? "Managed" : bound.Adopted ? "Managed (adopted)" : "Tracked";
             result.Add(new(p.ID ?? "",p.Name ?? "(Unnamed plugin)",p.Version ?? "Unknown",repo,source,user,status,catalogRepo,CandidateRepo: candidate,Restriction: user ? null : location.Detail));
         }
         return result.OrderBy(p => p.Name,StringComparer.OrdinalIgnoreCase).ToList();

@@ -62,7 +62,7 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Plugin or source changed while preparing backup.");
         EnsureUserPlugin(current);
         EnsureNoOtherPackageDirectories(existing.ID,existing.PluginDirectory);
-        if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),existing.PluginDirectory),token))
+        if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs),token))
             throw new InvalidOperationException("Original package changed after backup; review again.");
     }
 
@@ -172,7 +172,7 @@ internal sealed partial class Manager
                     }
                     catch(Exception ex){api.LogWarn(nameof(Manager),"Package still requires recovery: "+ex.Message);}
                 }
-                foreach(var op in NativeOperations(tolerateInvalid:true))
+                foreach(var op in NativeOperations())
                 {
                     if(Modified(op.Package.PluginId))continue;
                     try

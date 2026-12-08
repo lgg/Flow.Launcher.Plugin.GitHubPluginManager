@@ -210,9 +210,9 @@ internal sealed partial class Manager
     }
     internal Source Require(string repo) => Store.Find(repo) ?? throw new InvalidOperationException("Track this repository first with ghpm add.");
 
-    internal async Task Run(Func<Task> action)
+    internal async Task Run(Func<Task> action,bool refreshLabels=true)
     {
-        try { await RunChecked(action); }
+        try { await RunChecked(action,refreshLabels); }
         catch (Exception ex)
         {
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);
@@ -624,11 +624,15 @@ internal sealed partial class Manager
         bool keep = false;
         try
         {
-            await Task.Run(() => Packages.BackupDirectory(existing.PluginDirectory, raw));
+            var bound=Store.Snapshot().SingleOrDefault(s=>string.Equals(s.PluginId,existing.ID,StringComparison.OrdinalIgnoreCase));
+            string? reference=null;
+            if(bound?.Receipt is { } receipt&&receipt.Version==existing.Version)
+                reference=await Task.Run(()=>VerifiedArchive(receipt.FileName,receipt.Sha256));
+            await Task.Run(() => Packages.BackupDirectory(existing.PluginDirectory,raw,omitDiagnosticLogs:true,referenceArchive:reference));
             var manifest = await Task.Run(() => Packages.Normalize(raw, validated));
             if (manifest.ID != existing.ID || manifest.Version != existing.Version)
                 throw new InvalidDataException("Installed files do not match Flow's loaded metadata. Restart or repair before updating.");
-            var backup = new Backup(Path.GetFileName(validated), Packages.Hash(validated), manifest.Version, DateTimeOffset.UtcNow);
+            var backup = new Backup(Path.GetFileName(validated), Packages.Hash(validated), manifest.Version, DateTimeOffset.UtcNow,AllowDiagnosticLogs:true);
             keep = true;
             return backup;
         }
