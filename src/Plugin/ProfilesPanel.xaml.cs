@@ -136,13 +136,17 @@ public partial class ProfilesPanel : UserControl
             document.AppendLine(setting.Target).AppendLine("PROFILE:");
             string Preview(byte[] bytes)
             {
+                if(PortableAssets.IsIcon(row.Step.Plugin.Id,setting.Target))
+                    return $"PNG icon · {bytes.Length} bytes · SHA-256 {Profiles.Hash(bytes)}";
                 const int limit=128*1024;
                 return System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(limit,bytes.Length)))+
                     (bytes.Length>limit?"\n[Preview truncated; inspect the original file before approving.]":"");
             }
             document.AppendLine(Preview(loaded.Files[setting.Path])).AppendLine("LOCAL:");
             string? path=root==null?null:Profiles.SafeLocalPath(root,setting.Target);
-            if(path!=null&&File.Exists(path))
+            if(PortableAssets.IsManagerPreferences(row.Step.Plugin.Id,setting.Target))
+                document.AppendLine(Preview(manager.PortableManagerPreferences()));
+            else if(path!=null&&File.Exists(path))
             {
                 await using var stream=File.OpenRead(path);
                 var bytes=await Profiles.ReadBoundedAsync(stream,Profiles.MaxFile,token);
@@ -289,9 +293,14 @@ public partial class ProfilesPanel : UserControl
         {
             var (setting,bytes)=await manager.ReadDiscoveredSetting(row.Plugin,candidate,token);
             document.AppendLine(setting.Target);
-            const int limit=128*1024;
-            document.AppendLine(System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(limit,bytes.Length))));
-            if(bytes.Length>limit)document.AppendLine("[Preview truncated; review the original file before sharing.]");
+            if(PortableAssets.IsIcon(row.Plugin.Id,setting.Target))
+                document.AppendLine($"PNG icon · {bytes.Length} bytes · SHA-256 {Profiles.Hash(bytes)}");
+            else
+            {
+                const int limit=128*1024;
+                document.AppendLine(System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(limit,bytes.Length))));
+                if(bytes.Length>limit)document.AppendLine("[Preview truncated; review the original file before sharing.]");
+            }
             document.AppendLine();
         }
         var viewer=new Window{Title="Export preview — "+row.Name,Width=850,Height=600,MinWidth=480,MinHeight=300,

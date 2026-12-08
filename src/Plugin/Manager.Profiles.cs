@@ -165,9 +165,17 @@ internal sealed partial class Manager
     }
     internal string? ProfileSettingsDirectory(string id)=>ResolveProfileSettings(id).Root;
 
+    internal byte[] PortableManagerPreferences()=>PortableAssets.SerializePreferences(Store.PortablePreferences());
+
     internal async Task<SettingsScan> DiscoverProfileSettings(ProfilePlugin plugin,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if(string.Equals(plugin.Id,ownId,StringComparison.OrdinalIgnoreCase)&&PortableAssets.IsManager(plugin.Id))
+        {
+            var bytes=PortableManagerPreferences();
+            return new(null,[new(PortableAssets.ManagerTarget,bytes.Length,Profiles.Hash(bytes),true,null)],
+                "Generated preferences: update notifications and native plugin labels only. Tokens, source receipts, archives and journals are never exported.");
+        }
         if(plugin.Source=="github"&&(plugin.Install==false||plugin.Management=="track"))
             return new(null,[],"Track-only sources do not migrate settings.",true);
         var resolved=ResolveProfileSettings(plugin.Id);
@@ -177,9 +185,19 @@ internal sealed partial class Manager
 
     internal async Task<(ProfileSettings Setting,byte[] Bytes)> ReadDiscoveredSetting(ProfilePlugin plugin,SettingsCandidate candidate,CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if(!candidate.Allowed)throw new InvalidOperationException("Restricted settings cannot be exported.");
-        var root=ProfileSettingsDirectory(plugin.Id??"")??throw new InvalidOperationException("Settings location is unavailable.");
-        var value=await ReadExportSetting(plugin,Profiles.SafeLocalPath(root,candidate.Target),token);
+        (ProfileSettings Setting,byte[] Bytes) value;
+        if(PortableAssets.IsManagerPreferences(plugin.Id,candidate.Target)&&string.Equals(plugin.Id,ownId,StringComparison.OrdinalIgnoreCase))
+        {
+            var bytes=PortableManagerPreferences();
+            value=(new ProfileSettings("settings/"+plugin.Id+"/"+candidate.Target,candidate.Target,Profiles.Hash(bytes)),bytes);
+        }
+        else
+        {
+            var root=ProfileSettingsDirectory(plugin.Id??"")??throw new InvalidOperationException("Settings location is unavailable.");
+            value=await ReadExportSetting(plugin,Profiles.SafeLocalPath(root,candidate.Target),token);
+        }
         if(!string.Equals(value.Setting.Sha256,candidate.Sha256,StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Settings changed since scanning: "+candidate.Target+". Read current setup again.");
         return value;
@@ -189,14 +207,17 @@ internal sealed partial class Manager
     {
         var root=ProfileSettingsDirectory(plugin.Id ?? "") ?? throw new InvalidOperationException("Plugin settings location is unavailable.");
         string target=Path.GetRelativePath(root,Path.GetFullPath(path)).Replace('\\','/');
-        Profiles.ValidateSettingsTarget(target);
+        Profiles.ValidateSettingsTarget(target,plugin.Id);
+        if(PortableAssets.IsIcon(plugin.Id,target)&&!PortableAssets.IsIconDestination(plugin.Id,Path.GetFileName(root),target))
+            throw new InvalidDataException("Unknown icon settings directory.");
         var safe=Profiles.SafeLocalPath(root,target);
         await using var stream=File.OpenRead(safe);
         var bytes=await Profiles.ReadBoundedAsync(stream,Profiles.MaxFile,token);
         var hash=Profiles.Hash(bytes);
-        Profiles.ValidateSettingsBytes(bytes,hash);
         string relative="settings/"+plugin.Id+"/"+target;
-        return (new ProfileSettings(relative,target,hash),bytes);
+        var setting=new ProfileSettings(relative,target,hash);
+        SettingsAdapters.Validate(plugin with{SettingsMode="settings"},setting,bytes);
+        return (setting,bytes);
     }
 
     internal async Task<List<ProfileStep>> PlanProfile(PortableProfile profile,CancellationToken token)
@@ -254,7 +275,20 @@ internal sealed partial class Manager
         ProfileStep Step(string action,string detail,bool allowed=true,Selection? release=null,UserPlugin? catalog=null,string? manifestVersion=null) => new(entry,action,detail,allowed,release,catalog,manifestVersion);
         if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase) ||
             entry.Source=="github" && string.Equals(entry.Repository,SelfRepo,StringComparison.OrdinalIgnoreCase))
+        {
+            if(string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase)&&entry.Source=="github"&&
+                string.Equals(entry.Repository,SelfRepo,StringComparison.OrdinalIgnoreCase)&&
+                entry.Settings is {Length:1}&&PortableAssets.IsManagerPreferences(entry.Id,entry.Settings[0].Target))
+            {
+                if(Modified(ownId))return Step("Restart","Finish the manager update before applying preferences.",false);
+                var hash=Profiles.Hash(PortableManagerPreferences());
+                return hash.Equals(entry.Settings[0].Sha256,StringComparison.OrdinalIgnoreCase)
+                    ?Step("Skip","Manager preferences already match; self-update policy unchanged.",false)
+                    :new(entry,"Review manager settings","Apply notification and native label preferences only. No token, sources, binaries or release policy changes.",true,
+                        OriginalSettings:new Dictionary<string,string?>{{PortableAssets.ManagerTarget,hash}});
+            }
             return Step("Keep","The running manager and its release policy are not modified by a profile; use ghpm self.",false);
+        }
         var installed = Installed(entry.Id);
         if (entry.Id != null && Modified(entry.Id)) return Step("Restart","Apply pending host changes before continuing.",false);
         if(entry.Source=="manual")
@@ -351,6 +385,8 @@ internal sealed partial class Manager
                 return new(entry,"Conflict","Settings major version mismatch; review a compatible profile.",false);
             foreach(var setting in entry.Settings)
             {
+                if(PortableAssets.IsIcon(entry.Id,setting.Target)&&!PortableAssets.IsIconDestination(entry.Id,Path.GetFileName(root),setting.Target))
+                    return new(entry,"Conflict","Unknown icon settings directory.",false);
                 var target=Profiles.SafeLocalPath(root,setting.Target);
                 if(File.Exists(target)&&new FileInfo(target).Length>Profiles.MaxFile)
                     return new(entry,"Conflict","Local settings file exceeds the safe restore limit.",false);
@@ -415,7 +451,18 @@ internal sealed partial class Manager
                     continue;
                 }
                 if (!step.Allowed) { Record(new(entry.Key,action,action=="Skip"?"Satisfied":"Skipped",step.Detail)); continue; }
-                string? detail = await ExecuteProfileStep(step,token);
+                string? detail;
+                if(step.Action=="Review manager settings")
+                {
+                    var setting=entry.Settings!.Single();
+                    var bytes=bundle.Files[setting.Path];
+                    SettingsAdapters.Validate(entry,setting,bytes);
+                    var desired=PortableAssets.ParsePreferences(bytes);
+                    token.ThrowIfCancellationRequested();
+                    Store.SetPortablePreferences(desired);
+                    detail=null;
+                }
+                else detail=await ExecuteProfileStep(step,token);
                 Record(new(entry.Key,action,detail == null ? "Applied" : "Review",detail ?? "Operation completed."));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -584,7 +631,7 @@ internal sealed partial class Manager
                 string staged=Profiles.SafeLocalPath(directory,payload);
                 Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
                 await File.WriteAllBytesAsync(staged,bytes,token);
-                files.Add(new(Path.GetFileName(root),setting.Target,payload,setting.Sha256,old));
+                files.Add(new(Path.GetFileName(root),setting.Target,payload,setting.Sha256,old,entry.Id));
             }
         }
         if(files.Count+preferences.Count==0)throw new InvalidOperationException("No selected installed settings or enabled-state changes to restore.");

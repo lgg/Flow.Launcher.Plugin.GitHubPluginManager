@@ -24,6 +24,7 @@ public partial class SettingsPanel : UserControl
         RefreshStatus();
         ready = true;
         Unloaded += (_, _) => TokenInput.Clear();
+        IsVisibleChanged+=(_,_)=>{if(IsVisible&&!busy){ready=false;Labels.IsChecked=manager.Store.ShowLabels;Watch.IsChecked=manager.Store.Watch;ready=true;}};
     }
 
     private void RefreshStatus() => AuthStatus.Text = manager.CredentialError ??

@@ -163,6 +163,10 @@ public sealed class StateStore
     public Source? Find(string repo) => Snapshot().FirstOrDefault(s => s.Repo == repo);
     public bool Watch { get { lock (gate) return state.Watch; } }
     public bool ShowLabels { get { lock (gate) return state.ShowLabels; } }
+    public PortableAssets.ManagerPreferences PortablePreferences()
+    { lock(gate) return new(state.Watch,state.ShowLabels); }
+    public void SetPortablePreferences(PortableAssets.ManagerPreferences preferences)
+    { lock(gate) Save(state with { Watch=preferences.Watch,ShowLabels=preferences.ShowLabels }); }
     public void SetLabels(bool enabled) { lock (gate) Save(state with { ShowLabels = enabled }); }
     public void SetWatch(bool enabled) { lock (gate) Save(state with { Watch = enabled }); }
     public void Put(Source source)
