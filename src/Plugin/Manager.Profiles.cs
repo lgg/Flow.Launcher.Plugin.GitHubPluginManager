@@ -219,11 +219,11 @@ internal sealed partial class Manager
             {
                 if(!SameStoreSource(installed,match))
                     return Step("Review replacement","Installed source cannot be confirmed as the catalog source. Keep it or replace manually.",false);
-                var current=Versions.Parse(installed.Version);var target=Versions.Parse(match.Version);
+                var installedStoreVersion=Versions.Parse(installed.Version);var catalogVersion=Versions.Parse(match.Version);
                 var pin=entry.Version is null or "latest"?null:Versions.Parse(entry.Version);
-                if(pin!=null&&pin!=current&&pin!=target)return Step("Conflict","Requested Store version is not available.",false);
-                if(pin!=null&&current!=null&&pin<current)return Step("Review replacement","Requested Store version is older; no automatic downgrade.",false);
-                if(entry.Install!=false&&current!=null&&target!=null&&target>current&&(pin==null||pin==target))
+                if(pin!=null&&pin!=installedStoreVersion&&pin!=catalogVersion)return Step("Conflict","Requested Store version is not available.",false);
+                if(pin!=null&&installedStoreVersion!=null&&pin<installedStoreVersion)return Step("Review replacement","Requested Store version is older; no automatic downgrade.",false);
+                if(entry.Install!=false&&installedStoreVersion!=null&&catalogVersion!=null&&catalogVersion>installedStoreVersion&&(pin==null||pin==catalogVersion))
                     return Step("Update from Store",installed.Version+" → "+match.Version,true,catalog:match);
                 return PreferenceStep(entry,installed);
             }
@@ -320,6 +320,7 @@ internal sealed partial class Manager
 
     internal async Task<ProfileResult[]> ApplyProfile(LoadedProfile bundle,IReadOnlyCollection<ProfileStep> approved,Action<ProfileResult> progress,CancellationToken token,string? location=null)
     {
+        token.ThrowIfCancellationRequested();
         Profiles.Validate(bundle.Profile);
         var selected = approved.Select(s=>s.Plugin.Key).ToArray();
         var approvedByKey = approved.ToDictionary(s=>s.Plugin.Key,StringComparer.OrdinalIgnoreCase);
