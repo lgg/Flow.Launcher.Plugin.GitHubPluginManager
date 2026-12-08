@@ -227,7 +227,19 @@ try
     Check(!await manager.Apply(repo,v1.Release,v1.Asset,false),"first package consent can decline");
     Check(flow.Installed.Count == 0 && manager.Require(repo).PluginId == null,"decline does not install or bind");
     flow.Consent = true;
-    Check(await manager.Apply(repo,v1.Release,v1.Asset,false),"install");
+    flow.FailInstall=true;
+    await Reject(()=>manager.Apply(repo,v1.Release,v1.Asset,false),"clean install refusal");
+    Check(manager.Require(repo).PluginId==null&&manager.Require(repo).Pending==null,"clean install restores original tracked source");
+    flow.FailInstall=false;
+    flow.PartialInstall=true;
+    await Reject(()=>manager.Apply(repo,v1.Release,v1.Asset,false),"partial install refusal");
+    Check(manager.Require(repo).Pending?.Kind=="install","partial installation retains journal");
+    await Reject(()=>manager.Cancel(repo),"cannot cancel partial installation");
+    flow.PartialInstall=false;
+    Directory.Delete(Path.Combine(profile,"Plugins","Fixture-1.0.0"),true);
+    manager=new Manager(context,github);
+    await manager.Resume(repo);
+    Check(manager.Require(repo).Pending==null,"initial installation journal resumes and finalizes");
     Check(manager.Require(repo).PluginId == id && flow.Modified.Contains(id),"bind after install");
     await Reject(() => manager.Apply(repo,v1.Release,v1.Asset,false),"restart gate");
     flow.Restart();
@@ -246,6 +258,7 @@ try
     await manager.RefreshLabelsSafe();
     Check(manager.LocalInventory().Single(x => x.Id == id).Status == "Managed","inventory distinguishes verified package");
     File.AppendAllText(Path.Combine(installedFixture.PluginDirectory,"Fixture.dll"),"external modification");
+    Check(!manager.IsManaged(installedFixture,manager.Require(repo)),"cached verification cannot override changed files");
     await manager.RefreshLabelsSafe();
     Check(installedFixture.Description.EndsWith(Inventory.TrackedLabel),"modified package is not falsely marked managed");
     File.WriteAllText(Path.Combine(installedFixture.PluginDirectory,"Fixture.dll"),"fixture 1.0.0 " + repo);
@@ -658,6 +671,8 @@ public class FakeFlow : DispatchProxy
     public bool Consent = true;
     public bool FailUninstall;
     public bool FailUpdate;
+    public bool FailInstall;
+    public bool PartialInstall;
     public bool PartialUpdate;
     public TaskCompletionSource<string>? ReviewNotification;
     public List<UserPlugin> Catalog { get; } = [];
@@ -699,7 +714,15 @@ public class FakeFlow : DispatchProxy
                 }).ToList();
             case "PluginModified": return Modified.Contains((string)args[0]!);
             case "ShowMsgBox": return Consent ? MessageBoxResult.Yes : MessageBoxResult.No;
-            case "InstallPlugin": return Install((UserPlugin)args[0]!, (string)args[1]!);
+            case "InstallPlugin":
+                if(FailInstall)return false;
+                if(PartialInstall)
+                {
+                    var partial=(UserPlugin)args[0]!;
+                    ZipFile.ExtractToDirectory((string)args[1]!,Path.Combine(Profile,"Plugins",partial.Name+"-"+partial.Version));
+                    return false;
+                }
+                return Install((UserPlugin)args[0]!, (string)args[1]!);
             case "UpdatePluginAsync":
                 var old = (PluginMetadata)args[0]!;
                 var plugin = (UserPlugin)args[1]!;

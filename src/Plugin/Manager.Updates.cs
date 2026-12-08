@@ -50,6 +50,51 @@ internal sealed partial class Manager
         if (notify) RestartNotice("Update ready",manifest.Name + " " + manifest.Version);
     }
 
+    private void CompleteInitialInstall(Source staged,Manifest manifest,string package,bool notify)
+    {
+        try
+        {
+            if (!api.InstallPlugin(ToUserPlugin(manifest,staged.Repo,package),package))
+                throw new InvalidOperationException("Flow rejected installation.");
+        }
+        catch (Exception ex)
+        {
+            if (!Modified(manifest.ID) && Installed(manifest.ID)==null && !PathPresent(Destination(manifest)))
+            {
+                Store.Put(BeforeForwardUpdate(staged));
+                throw new InvalidOperationException("Flow rejected installation without leaving files. The original source was restored.",ex);
+            }
+            throw new InvalidOperationException("Installation may be partial. The saved package and journal are retained; restart and run ghpm resume "+staged.Repo+".",ex);
+        }
+        Store.Put(staged with { Pending=null,Receipt=ReplacementReceipt(staged.Pending!) });
+        if(notify) RestartNotice("Installation ready",manifest.Name+" "+manifest.Version);
+    }
+
+    private async Task ResumeInitialInstall(Source source,PluginMetadata? installed,string input)
+    {
+        var pending=source.Pending!;
+        string normalized=NewArchive();
+        try
+        {
+            var manifest=await Task.Run(()=>Packages.Normalize(input,normalized));
+            ValidateIdentity(source,manifest);
+            if(manifest.ID!=pending.PluginId||manifest.Version!=pending.Version)
+                throw new InvalidDataException("Pending installation package identity has changed.");
+            if(installed!=null)
+            {
+                EnsureUserPlugin(installed);
+                if(installed.Version!=pending.Version || !await Task.Run(()=>Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
+                    throw new InvalidOperationException("The installed files differ from the pending package. Resolve the conflict before resuming.");
+                Store.Put(source with {Pending=null,Receipt=ReplacementReceipt(pending)});
+                api.ShowMsg("Recovery complete","Installed package verified.");
+                return;
+            }
+            EnsureDestinationAvailable(manifest);
+            CompleteInitialInstall(source,manifest,input,true);
+        }
+        finally { DeleteTemporary(normalized); }
+    }
+
     private async Task ResumeForwardUpdate(Source source,PluginMetadata? installed,string input)
     {
         var pending = source.Pending!;

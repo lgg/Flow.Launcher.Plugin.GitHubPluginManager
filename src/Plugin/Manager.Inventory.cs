@@ -29,13 +29,23 @@ internal sealed partial class Manager
 
     private static Backup MakeReceipt(string path, Manifest manifest) =>
         new(Path.GetFileName(path), Packages.Hash(path), manifest.Version, DateTimeOffset.UtcNow);
-    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind is "replace" or "update" ?
+    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind is "replace" or "update" or "install" ?
         new Backup(pending.FileName,pending.Sha256,pending.Version,DateTimeOffset.UtcNow) : null;
 
-    internal bool IsManaged(PluginMetadata metadata, Source? source) =>
-        source?.Receipt is { } receipt && source.Pending == null && !Modified(metadata.ID) &&
-        verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&
-        match.Directory == metadata.PluginDirectory && match.Version == metadata.Version;
+    internal bool IsManaged(PluginMetadata metadata, Source? source)
+    {
+        if (source?.Receipt is not { } receipt || source.Pending != null || Modified(metadata.ID) ||
+            !verified.TryGetValue(metadata.ID,out var match) || match.Receipt != receipt ||
+            match.Directory != metadata.PluginDirectory || match.Version != metadata.Version) return false;
+        try
+        {
+            if (Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),metadata.PluginDirectory,allowDiagnosticLogs:true))
+                return true;
+        }
+        catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name); }
+        verified.TryRemove(metadata.ID,out _);
+        return false;
+    }
 
     private bool IsUserPlugin(PluginMetadata metadata) => ClassifyLocation(metadata).Allowed;
 
@@ -101,7 +111,10 @@ internal sealed partial class Manager
                     var source = current.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
                     if (source == null || !IsUserPlugin(metadata)) continue;
                     var original = metadata.Description ?? "";
-                    var applied = Inventory.Annotate(original,IsManaged(metadata,source),source.Adopted);
+                    bool checkedMatch = source.Receipt is { } receipt && source.Pending == null && !Modified(metadata.ID) &&
+                        verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&
+                        match.Directory == metadata.PluginDirectory && match.Version == metadata.Version;
+                    var applied = Inventory.Annotate(original,checkedMatch,source.Adopted);
                     labels[metadata] = (original,applied);
                     metadata.Description = applied;
                 }

@@ -370,8 +370,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         if (source.Pending != null)
         {
             results.Add(Navigate(keyword, "Pending " + source.Pending.Kind, source.Pending.Version + " — restart before resuming.", "resume " + repo, 200));
-            results.Add(Navigate(keyword, "Recover original backup", "Restore the original saved package if the plugin has been removed.", "recover " + repo, 90));
-            results.Add(Navigate(keyword, "Cancel pending operation", "Only if the original plugin is still installed.", "cancel " + repo, 80));
+            if(source.Pending.Kind!="install")results.Add(Navigate(keyword, "Recover original backup", "Restore the original saved package if the plugin has been removed.", "recover " + repo, 90));
+            results.Add(Navigate(keyword, "Cancel pending operation", "Only when no conflicting installation files remain.", "cancel " + repo, 80));
             return results;
         }
         if (manager.Modified(source.PluginId))

@@ -360,7 +360,8 @@ internal sealed partial class Manager
             throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
         bool matches = manifest.Version == existing.Version &&
             await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true));
-        if (IsManaged(existing,source) || source.Adopted && !matches)
+        if (!matches) verified.TryRemove(existing.ID,out _);
+        if (matches && IsManaged(existing,source) || source.Adopted && !matches)
         {
             if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version + " · current files unchanged. Use Replace explicitly to switch to an equal/older build.");
             return (true,false);
@@ -478,11 +479,15 @@ internal sealed partial class Manager
                 if (replace) throw new InvalidOperationException("No installed plugin to replace. Use install.");
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
-                if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
-                    throw new InvalidOperationException("Flow rejected installation. The source remains tracked.");
-                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Receipt = MakeReceipt(normalized, manifest) });
+                var pending = ToPending(normalized,manifest,"install") with
+                {
+                    Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,"")
+                };
+                var staged = source with { PluginId=manifest.ID,Name=manifest.Name,Pending=pending };
+                Store.Put(staged);
+                string package = normalized;
                 normalized = "";
-                if (notify) RestartNotice("Installation ready", manifest.Name + " " + manifest.Version);
+                CompleteInitialInstall(staged,manifest,package,notify);
             }
             return true;
         }

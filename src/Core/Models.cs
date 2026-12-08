@@ -158,9 +158,13 @@ public sealed class StateStore
     private static bool ValidPending(Source source)
     {
         if (source.Pending is not { } pending) return true;
-        if (source.PluginId == null || source.Backup == null || source.PluginId != pending.PluginId ||
+        if (source.PluginId == null || source.PluginId != pending.PluginId ||
             !ValidArchive(pending.FileName,pending.Sha256) || Versions.Parse(pending.Version) == null)
             return false;
+        if (pending.Kind == "install") return pending.Prior is { OriginalDirectory: "" } installPrior &&
+            (installPrior.PluginId == source.PluginId || installPrior.PluginId == null && source.Receipt == null && !source.Adopted) &&
+            installPrior.Backup == source.Backup;
+        if (source.Backup == null) return false;
         if (pending.Kind is "replace" or "rollback") return pending.Prior == null;
         return pending.Kind == "update" && pending.Prior is { } prior &&
             !string.IsNullOrEmpty(prior.OriginalDirectory) && Packages.SafeComponent(prior.OriginalDirectory) &&
