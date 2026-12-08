@@ -86,6 +86,44 @@ public static class OfflineSettings
                 throw new InvalidDataException("Invalid or manager-owned host preference.");
         return request;
     }
+    public static OfflineOutcome Rollback(string requestPath,Action ensureHostStopped)
+    {
+        var request=ReadRequest(requestPath);
+        string stage=Path.GetDirectoryName(Path.GetFullPath(requestPath))!;
+        string Local(string path)=>Profiles.SafeLocalPath(stage,path);
+        string Destination(string path)=>Profiles.SafeLocalPath(request.FlowDataRoot,path);
+        ensureHostStopped();
+        using var exclusive=new FileStream(Local("restore.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        string statePath=Local("transaction.json");
+        var tx=ReadJson<OfflineTransaction>(statePath);
+        if(tx.RequestHash!=Profiles.Hash(Read(requestPath,Profiles.MaxJson)))throw new InvalidDataException("Restore request changed.");
+        if(tx.Status=="rolled back")return new("Rolled back","Already rolled back.");
+        if(tx.Status is not ("complete" or "prepared"))throw new InvalidDataException("Unsupported transaction state.");
+        var expected=request.Files.Select(Target).Concat(request.Preferences.Length==0?Array.Empty<string>():new[]{"Settings/Settings.json"}).ToArray();
+        if(tx.Changes==null||!tx.Changes.Select(x=>x.Target).SequenceEqual(expected,StringComparer.Ordinal))throw new InvalidDataException("Invalid rollback targets.");
+        for(int i=0;i<tx.Changes.Length;i++)
+        {
+            var change=tx.Changes[i];int max=change.Target=="Settings/Settings.json"?HostSettingsLimit:Profiles.MaxFile;
+            if(i<request.Files.Length&&(!EqualHash(change.DesiredHash,request.Files[i].Sha256)||!EqualHash(change.OriginalHash,request.Files[i].OriginalHash)))
+                throw new InvalidDataException("Rollback journal hash mismatch.");
+            if(!EqualHash(CurrentHash(Local("backup/"+i+".json"),max),change.OriginalHash))throw new InvalidDataException("Backup checksum mismatch.");
+            var actual=CurrentHash(Destination(change.Target),max);
+            if(!EqualHash(actual,change.OriginalHash)&&!EqualHash(actual,change.DesiredHash))throw new InvalidOperationException("Settings changed since restore; automatic rollback would overwrite newer data.");
+        }
+        for(int i=tx.Changes.Length-1;i>=0;i--)
+        {
+            ensureHostStopped();
+            var change=tx.Changes[i];int max=change.Target=="Settings/Settings.json"?HostSettingsLimit:Profiles.MaxFile;
+            string target=Destination(change.Target);
+            var actual=CurrentHash(target,max);
+            if(EqualHash(actual,change.OriginalHash))continue;
+            if(!EqualHash(actual,change.DesiredHash))throw new InvalidOperationException("Settings changed during rollback.");
+            if(change.OriginalHash==null)File.Delete(target);else Atomic(target,Read(Local("backup/"+i+".json"),max));
+        }
+        WriteJson(statePath,tx with{Status="rolled back"});
+        return new("Rolled back","Original settings restored. Backups retained.");
+    }
+
     public static OfflineOutcome Apply(string requestPath,Action ensureHostStopped)
     {
         var request=ReadRequest(requestPath);

@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using GitHubPluginManager.Core;
 
-if(args.Length!=1){Console.Error.WriteLine("Usage: ProfileRestore <local staged request.json>");return 2;}
+if(args.Length is <1 or >2 || args.Length==2&&args[1]!="--rollback"){Console.Error.WriteLine("Usage: ProfileRestore <local staged request.json> [--rollback]");return 2;}
 string request=Path.GetFullPath(args[0]);
 try
 {
@@ -28,8 +28,14 @@ try
             if(!host.WaitForExit(600_000))throw new TimeoutException("Flow Launcher did not exit. No settings were changed; resume the staged restore.");
         }
     }
-    CheckStopped();
-    var outcome=OfflineSettings.Apply(request,CheckStopped);
+    Console.WriteLine("Waiting for all Flow Launcher processes to exit. Do not reopen Flow until this window says Complete.");
+    var deadline=DateTime.UtcNow.AddMinutes(10);
+    while(true)
+    {
+        try{CheckStopped();break;}
+        catch(InvalidOperationException) when(DateTime.UtcNow<deadline){Thread.Sleep(500);}
+    }
+    var outcome=args.Length==2?OfflineSettings.Rollback(request,CheckStopped):OfflineSettings.Apply(request,CheckStopped);
     OfflineSettings.WriteJson(Path.Combine(Path.GetDirectoryName(request)!,"outcome.json"),outcome);
     Console.WriteLine(outcome.Status+": "+outcome.Detail);
     Console.WriteLine("You can now open Flow Launcher.");

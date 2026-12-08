@@ -156,6 +156,66 @@ try
     var bundlePath = PathFor("profile.zip");
     Profiles.Export(bundlePath,merged);
     Check((await Profiles.LoadLocalAsync(bundlePath,default)).Profile.Plugins.Single().Version == "v2.0.0","portable ZIP round trip");
+    var inheritedCycle=portable with { Extends=["cycle.json"] };
+    bool cycleRejected=false;
+    try{await Profiles.LoadAsync("cycle.json",(_,_)=>Task.FromResult(Profiles.Serialize(inheritedCycle)),"fixture",default);}
+    catch(InvalidDataException){cycleRejected=true;}
+    Check(cycleRejected,"profile inheritance cycle rejected");
+    var settingData=Encoding.UTF8.GetBytes("{\"SizeInterval\":10}");
+    var settingRef=new ProfileSettings("settings/window/Settings.json","Settings.json",Profiles.Hash(settingData));
+    var settingsProfile=new PortableProfile(1,"Settings",[new("wm","Window Manager","github",SettingsAdapters.WindowManager,"owner/wm","latest","managed",Settings:[settingRef],SettingsMode:"custom")]);
+    var settingsBundle=new LoadedProfile(settingsProfile,new Dictionary<string,byte[]>{{settingRef.Path,settingData}},"fixture");
+    Profiles.Export(PathFor("settings-profile.zip"),settingsBundle);
+    var restoredBundle=await Profiles.LoadLocalAsync(PathFor("settings-profile.zip"),default);
+    Check(restoredBundle.Files[settingRef.Path].SequenceEqual(settingData),"settings bytes round trip");
+    Reject(()=>Profiles.Export(PathFor("settings-profile.json"),settingsBundle),"settings cannot be lost in JSON-only export");
+    Reject(()=>SettingsAdapters.Validate(settingsProfile.Plugins[0],settingRef,Encoding.UTF8.GetBytes("{}")),"adapter rejects tampered settings");
+    string flowRoot=PathFor("offline-flow");
+    string stage=Path.Combine(flowRoot,"Settings","Plugins","GitHubPluginManager","portable-profiles","offline",Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(stage,"payload"));
+    string targetRoot=Path.Combine(flowRoot,"Settings","Plugins","Fixture");
+    Directory.CreateDirectory(targetRoot);
+    string targetFile=Path.Combine(targetRoot,"Settings.json");
+    byte[] original=Encoding.UTF8.GetBytes("{\"value\":1}"), desired=Encoding.UTF8.GetBytes("{\"value\":2}");
+    File.WriteAllBytes(targetFile,original);
+    File.WriteAllBytes(Path.Combine(stage,"payload","0.json"),desired);
+    string hostSettings=Path.Combine(flowRoot,"Settings","Settings.json");
+    var hostJson=JsonSerializer.SerializeToUtf8Bytes(new {PluginSettings=new {Plugins=new Dictionary<string,object>{{valid.ID,new {ID=valid.ID,Disabled=false,Unrelated="keep"}}}},Other="preserve"});
+    File.WriteAllBytes(hostSettings,hostJson);
+    var offline=new OfflineRequest(1,flowRoot,123,1,[new("Fixture","Settings.json","payload/0.json",Profiles.Hash(desired),Profiles.Hash(original))],[new(valid.ID,false,false)]);
+    string requestPath=Path.Combine(stage,"request.json");
+    OfflineSettings.WriteJson(requestPath,offline);
+    Reject(()=>OfflineSettings.Apply(requestPath,()=>throw new InvalidOperationException("host running")),"offline restore refuses running host");
+    Check(File.ReadAllBytes(targetFile).SequenceEqual(original),"refusal leaves settings untouched");
+    Check(OfflineSettings.Apply(requestPath,()=>{}).Status=="Complete","offline restore transaction");
+    Check(File.ReadAllBytes(targetFile).SequenceEqual(desired)&&File.ReadAllText(hostSettings).Contains("preserve"),"restore preserves unrelated host settings");
+    using(var hostDocument=JsonDocument.Parse(File.ReadAllBytes(hostSettings)))
+        Check(hostDocument.RootElement.GetProperty("PluginSettings").GetProperty("Plugins").GetProperty(valid.ID).GetProperty("Disabled").GetBoolean(),"offline enabled state restored");
+    Check(OfflineSettings.Apply(requestPath,()=>{}).Status=="Complete","offline restore idempotent");
+    Check(OfflineSettings.Rollback(requestPath,()=>{}).Status=="Rolled back","offline rollback");
+    Check(File.ReadAllBytes(targetFile).SequenceEqual(original)&&File.ReadAllBytes(hostSettings).SequenceEqual(hostJson),"rollback preserves original bytes");
+    var remoteData=Profiles.Serialize(portable);
+    var remoteSha=Convert.ToHexString(SHA1.HashData(Encoding.ASCII.GetBytes("blob "+remoteData.Length+"\0").Concat(remoteData).ToArray())).ToLowerInvariant();
+    string commitSha=new string('a',40), treeSha=new string('b',40);
+    using(var profileClient=new GitHubClient(new FakeHandler(req=>
+    {
+        Check(req.Headers.Authorization?.Parameter=="github_pat_fixture_profile_123456","private profile uses API token");
+        var path=req.RequestUri!.AbsolutePath;
+        object response=path switch
+        {
+            "/repos/owner/profile"=>new {full_name="owner/profile",default_branch="main"},
+            "/repos/owner/profile/commits/main"=>new {sha=commitSha,commit=new {tree=new {sha=treeSha}}},
+            _ when path.EndsWith("/git/trees/"+treeSha)=>new {truncated=false,tree=new[]{new {path="flow-profile.json",mode="100644",type="blob",sha=remoteSha,size=remoteData.Length}}},
+            _ when path.EndsWith("/git/blobs/"+remoteSha)=>new {sha=remoteSha,size=remoteData.Length,encoding="base64",content=Convert.ToBase64String(remoteData)},
+            _=>throw new Exception("Unexpected profile request "+path)
+        };
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(response))};
+    })))
+    {
+        profileClient.SetToken("github_pat_fixture_profile_123456");
+        var remote=await profileClient.LoadProfileAsync(ProfileReference.Parse("owner/profile"),default);
+        Check(remote.Revision=="owner/profile@"+commitSha&&remote.Profile.Plugins.Single().Id==valid.ID,"private Git profile pinned and verified");
+    }
     // Exercise HTTP through an injected handler, including real serialized release payloads.
     byte[] bytes = Encoding.UTF8.GetBytes("release bytes");
     string digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();

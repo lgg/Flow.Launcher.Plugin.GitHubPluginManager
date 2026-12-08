@@ -46,6 +46,7 @@
       <Button Content="Inspect settings…" Click="InspectSettings_Click"/>
       <Button Content="Restore settings offline…" Click="Offline_Click"/>
       <Button Content="Resume offline restore" Click="ResumeOffline_Click"/>
+      <Button Content="Rollback offline restore" Click="RollbackOffline_Click"/>
       <Button Content="Restart Flow Launcher" Click="Restart_Click"/>
      </WrapPanel>
     </Grid>

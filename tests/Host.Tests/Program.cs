@@ -246,7 +246,10 @@ try
             var inventory = new InventoryPanel(manager,api);
             Check(inventory.FindName("Rows") != null && inventory.FindName("Advanced") != null &&
                 inventory.FindName("UpdatesFilter") != null && inventory.FindName("TrackedFilter") != null && inventory.FindName("ManagedFilter") != null && inventory.FindName("AdoptButton") != null,"compiled inventory contains list, tracking, managed, adoption, updates and advanced controls");
+            var profilesPanel=new ProfilesPanel(manager,api);
+            Check(profilesPanel.FindName("PlanRows")!=null&&profilesPanel.FindName("ExportRows")!=null&&profilesPanel.FindName("SavedRows")!=null,"profile workspace XAML");
             var window = new ManagerWindow(manager,api);
+            Check(window.FindName("ProfilesTab")!=null&&window.FindName("ProfilesHost")!=null,"profile workspace navigation");
             Check(window.WindowStyle == WindowStyle.SingleBorderWindow && window.ResizeMode == ResizeMode.CanResize,
                 "manager uses native resizable caption");
             window.Close();
@@ -341,6 +344,33 @@ try
     await manager.Remove(importRepo);
     await manager.RefreshLabelsSafe();
     Check(manager.Installed(importId)!.Description == "Fixture","untrack restores description");
+    // Fresh profile setup: native catalog and GitHub use independent exact-ID paths.
+    string nativeId="aabbccdd-profile-native",githubId="aabbccdd-profile-github";
+    var native=Publish("owner/native","1.0.0",nativeId,"NativeFixture");
+    var githubPackage=Publish("owner/profileplugin","1.0.0",githubId,"GitHubFixture");
+    flow.Catalog.Add(new UserPlugin{ID=nativeId,Name="NativeFixture",Version="1.0.0",Website="https://github.com/owner/native",UrlSourceCode="https://github.com/owner/native",UrlDownload=native.Asset.DownloadUrl});
+    flow.StoreDownloads[native.Asset.DownloadUrl]=downloads[native.Asset.DownloadUrl];
+    var portableProfile=new PortableProfile(1,"Fresh setup",[
+        new("native","NativeFixture","store",nativeId,Version:"latest"),
+        new("github","GitHubFixture","github",githubId,"owner/profileplugin","latest","managed"),
+        new("track","Track only","github",Repository:"owner/trackonly",Management:"track",Install:false)]);
+    var portableBundle=new LoadedProfile(portableProfile,new Dictionary<string,byte[]>(),"fixture");
+    var steps=await manager.PlanProfile(portableProfile,default);
+    Check(steps.Any(s=>s.Action=="Install from Store")&&steps.Any(s=>s.Action=="Install from GitHub")&&steps.Any(s=>s.Action=="Track"),"profile plans native GitHub and track-only actions");
+    var outcomes=await manager.ApplyProfile(portableBundle,steps.Where(s=>s.Allowed).ToArray(),_=>{},default);
+    Check(!outcomes.Any(x=>x.Status=="Failed")&&flow.Modified.Contains(nativeId)&&flow.Modified.Contains(githubId),"mixed profile stages installations");
+    Check(manager.Store.Snapshot().All(s=>s.PluginId!=nativeId)&&manager.Require("owner/profileplugin").PluginId==githubId,"native Store does not create GitHub binding");
+    flow.Restart();await manager.RefreshLabelsSafe();
+    var resumed=await manager.ResumeProfile(default);
+    Check(resumed.Revision=="fixture"&&manager.ResumeSelection().Length==3,"profile journal resumes selected bundle");
+    var after=await manager.PlanProfile(portableProfile,default);
+    Check(after.Where(s=>s.Plugin.Key is "native" or "github" or "track").All(s=>s.Action=="Skip"),"repeated profile apply is idempotent");
+    var exported=manager.ExportProfile();
+    Check(exported.Plugins.Single(p=>p.Id==nativeId).Source=="store"&&exported.Plugins.Single(p=>p.Id==githubId).Source=="github","export preserves source kind");
+    var badProfile=portableProfile with{Plugins=[new("bad","Mismatch","github","aabbccdd-wrong-plugin","owner/profileplugin","latest","managed")]};
+    Check((await manager.PlanProfile(badProfile,default)).Any(s=>s.Action=="Conflict"),"profile mismatch is blocked");
+    manager.SaveProfileReference("Fixture","owner/profiles");
+    Check(manager.SavedProfiles().Single(x=>x.Name=="Fixture").Location=="owner/profiles","saved profile persists");
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
 }
 finally { Directory.Delete(profile,true); }
@@ -351,6 +381,8 @@ public class FakeFlow : DispatchProxy
     public string Profile = "";
     public bool Consent = true;
     public bool FailUninstall;
+    public List<UserPlugin> Catalog { get; } = [];
+    public Dictionary<string,byte[]> StoreDownloads {get;}=new(StringComparer.Ordinal);
     public List<PluginMetadata> AdditionalLoaded { get; } = [];
     public Dictionary<string,PluginMetadata> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Modified { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -372,7 +404,13 @@ public class FakeFlow : DispatchProxy
         switch (method!.Name)
         {
             case "GetDataDirectory": return Profile;
-            case "GetPluginManifest": return Array.Empty<UserPlugin>();
+            case "GetPluginManifest": return Catalog.ToArray();
+            case "UpdatePluginManifestAsync": return Task.FromResult(true);
+            case "HttpGetStreamAsync": return Task.FromResult<Stream>(new MemoryStream(StoreDownloads[(string)args[0]!]));
+            case "AddActionKeyword":
+                var added=Installed[(string)args[0]!];added.ActionKeywords??=[];added.ActionKeywords.Add((string)args[1]!);return null;
+            case "RemoveActionKeyword":
+                var removed=Installed[(string)args[0]!];removed.ActionKeywords?.Remove((string)args[1]!);return null;
             case "GetAllPlugins":
                 return Installed.Values.Concat(AdditionalLoaded).Select(m =>
                 {

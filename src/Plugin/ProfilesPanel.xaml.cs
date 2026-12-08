@@ -158,6 +158,13 @@ public partial class ProfilesPanel : UserControl
             "Resume offline restore",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
             await manager.RunChecked(()=>{manager.LaunchOfflineRestore(request);return Task.CompletedTask;});
     });
+    private void RollbackOffline_Click(object sender,RoutedEventArgs e)=>Run(async _=>
+    {
+        var request=manager.LastOfflineRestore()??throw new InvalidOperationException("No staged offline restore.");
+        if(api.ShowMsgBox("Restore the original backed-up settings? Any newer changes cause rollback to stop rather than overwrite them. Exit Flow Launcher when instructed.",
+            "Rollback offline restore",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes)
+            await manager.RunChecked(()=>{manager.LaunchOfflineRestore(request,true);return Task.CompletedTask;});
+    });
     private void Restart_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
         if(api.ShowMsgBox("Restart Flow Launcher to load staged plugins?","Restart",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)

@@ -495,7 +495,7 @@ internal sealed partial class Manager
         return request;
     }
     internal string? LastOfflineRestore()=>ReadProfileState<string>("last-offline.json");
-    internal void LaunchOfflineRestore(string request)
+    internal void LaunchOfflineRestore(string request,bool rollback=false)
     {
         OfflineSettings.ReadRequest(request);
         string arch=RuntimeInformation.ProcessArchitecture switch{Architecture.X64=>"win-x64",Architecture.Arm64=>"win-arm64",_=>throw new PlatformNotSupportedException("Offline restore helper supports x64 and Arm64.")};
@@ -504,6 +504,7 @@ internal sealed partial class Manager
         if(!File.Exists(helper))throw new FileNotFoundException("Offline restore helper is missing from this build.");
         var start=new ProcessStartInfo(helper){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(helper)!};
         start.ArgumentList.Add(request);
+        if(rollback)start.ArgumentList.Add("--rollback");
         using var child=Process.Start(start)??throw new InvalidOperationException("Unable to start offline restore helper.");
     }
 
