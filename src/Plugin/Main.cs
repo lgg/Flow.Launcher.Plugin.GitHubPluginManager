@@ -74,6 +74,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     return await Updates(keyword, false, token);
                 case "check":
                     return await Updates(keyword, true, token);
+                case "bind":
                 case "source":
                 case "install":
                 case "update":
@@ -152,7 +153,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             ("untracked", "Untracked plugins", "Discover local GitHub source candidates."),
             ("import all", "Import all candidates", "Verify package identities and explicitly approve sources."),
             ("add ", "Add repository", "Track a public or authorized private GitHub repository."),
-            ("list", "Tracked sources", "Browse tracked repositories and manage their settings."),
+            ("list", "Tracked sources", "See installed, bound, unbound and pending sources."),
+            ("bind ", "Bind existing plugin", "Verify a release ID and link an installed plugin without installing or updating."),
             ("self", "Update GitHub Plugin Manager", "Check and install a newer version of this manager."),
             ("updates", "Available updates", "Check releases using the five-minute cache."),
             ("check", "Refresh releases", "Force a fresh check for every tracked source."),
@@ -209,33 +211,50 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
 
     private List<Result> ListSources(string keyword, string filter)
     {
-        var sources = manager!.Store.Snapshot().Where(s => s.Repo.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-            (s.Name?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
-        if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No matching tracked sources.", "add ")];
-        return sources.Select(s =>
+        var sources = manager!.Store.Snapshot();
+        if (sources.Count == 0) return [Navigate(keyword,"Add a repository","No tracked sources yet.","add ")];
+        var local = manager.LocalInventory();
+        var results = new List<Result>();
+        foreach (var source in sources)
         {
             try
             {
-                string status = s.Pending != null ? "Pending " + s.Pending.Kind + " → " + s.Pending.Version :
-                manager.Modified(s.PluginId) ? "Restart required" : manager.Installed(s.PluginId)?.Version ?? "Not installed / unbound";
-                return Navigate(keyword, s.Name ?? s.Repo, s.Repo + " · " + status +
-                (s.Prerelease ? " · prereleases" : " · stable"), "source " + s.Repo);
+                var state = manager.DescribeSource(source,local);
+                string title = "[" + state.Status + "] " + state.Name;
+                string detail = state.Detail + " · " + source.Repo + (source.Prerelease ? " · prereleases" : " · stable");
+                if (!title.Contains(filter,StringComparison.OrdinalIgnoreCase) && !detail.Contains(filter,StringComparison.OrdinalIgnoreCase)) continue;
+                string action = state.Action == "restart" ? "restart" : state.Action + " " + source.Repo;
+                results.Add(Navigate(keyword,title,detail,action,state.Priority));
             }
-            catch (Exception ex) { return Info(s.Repo + " — unavailable", ex.Message); }
-        }).ToList();
+            catch (Exception ex)
+            {
+                if (source.Repo.Contains(filter,StringComparison.OrdinalIgnoreCase))
+                    results.Add(Navigate(keyword,"[Unavailable] " + source.Repo,ex.Message,"source " + source.Repo,130));
+            }
+        }
+        return results.Count == 0 ? [Info("No matching tracked sources","Try ghpm list without a filter.")] :
+            results.OrderByDescending(x => x.Score).ThenBy(x => x.Title,StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private List<Result> SourcePicker(string keyword, string command)
     {
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No tracked repositories.", "add ")];
-        return sources.Select(s => Navigate(keyword, s.Name ?? s.Repo, s.Repo, command + " " + s.Repo)).ToList();
+        var local = manager.LocalInventory();
+        return sources.Where(s => command != "bind" || s.PluginId == null && s.Pending == null)
+            .Select(s =>
+            {
+                var state = manager.DescribeSource(s,local);
+                return Navigate(keyword,"[" + state.Status + "] " + state.Name,state.Detail + " · " + s.Repo,command + " " + s.Repo,state.Priority);
+            }).DefaultIfEmpty(Info("No unbound sources","Use ghpm list to see installed and tracked sources."))
+            .OrderByDescending(x => x.Score).ToList();
     }
 
     private async Task<List<Result>> Updates(string keyword, bool refresh, CancellationToken token)
     {
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "Track a source first.", "add ")];
+        var local = manager.LocalInventory();
         using var limit = new SemaphoreSlim(4);
         var tasks = sources.Select(async s =>
         {
@@ -244,16 +263,20 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             {
                 if (s.Pending != null) return Navigate(keyword, s.Name ?? s.Repo, "Pending " + s.Pending.Kind + " → " + s.Pending.Version, "resume " + s.Repo, 120);
                 if (manager.Modified(s.PluginId)) return Navigate(keyword, s.Name ?? s.Repo, "Restart required", "restart", 110);
+                var state = manager.DescribeSource(s,local);
+                if (s.PluginId == null || state.Status == "Blocked")
+                    return Navigate(keyword,"[" + state.Status + "] " + state.Name,state.Detail + " · " + s.Repo,
+                        state.Action == "restart" ? "restart" : state.Action + " " + s.Repo,state.Priority);
                 var existing = manager.Installed(s.PluginId);
                 var selection = await manager.Latest(s, refresh, token);
                 if (selection == null) return Navigate(keyword, s.Name ?? s.Repo, "No matching published ZIP", "source " + s.Repo, 20);
                 var current = Versions.Parse(existing?.Version);
                 var target = Versions.Parse(selection.Release.Tag, true);
                 bool newer = current != null && target != null && target > current;
-                string status = existing == null ? "Install / bind" : newer ? "Update available" :
+                string status = existing == null ? "Not installed" : newer ? "Update available" :
                     target == null || current == null ? "Inspect package version" : "No newer release tag";
                 return Navigate(keyword, (s.Name ?? s.Repo) + " — " + status,
-                    (existing?.Version ?? "Not bound") + " → " + selection.Release.Tag + " · " + selection.Assets.Count + " ZIP(s)",
+                    (existing == null ? "Not installed" : "Installed v" + existing.Version) + " → " + selection.Release.Tag + " · " + selection.Assets.Count + " ZIP(s)",
                     "source " + s.Repo, newer ? 100 : 30);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -278,7 +301,21 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         }
         if (manager.Modified(source.PluginId))
             return [Navigate(keyword, "Restart required", repo, "restart", 200)];
+        var state = manager.DescribeSource(source,manager.LocalInventory());
+        if (state.Status == "Blocked")
+            return [Info("[Blocked] " + state.Name,state.Detail)];
         var existing = manager.Installed(source.PluginId);
+        if (command == "bind" && source.PluginId != null)
+            return [Navigate(keyword,"Already bound — " + state.Name,state.Detail,"source " + repo,200)];
+        if (command == "bind" && state.Status is ("Blocked" or "Bound elsewhere" or "Restart required"))
+            return [Navigate(keyword,"[" + state.Status + "] " + state.Name,state.Detail,"source " + repo,200)];
+        if (command == "source")
+        {
+            if (source.PluginId == null && state.Status is not ("Blocked" or "Bound elsewhere" or "Restart required"))
+                results.Add(Navigate(keyword,"Bind existing plugin (no install)",state.Detail,"bind " + repo,200));
+            results.Add(new Result { Title = "[" + state.Status + "] " + state.Name, SubTitle = state.Detail + " · " + repo,
+                IcoPath = Icon, Score = 150, Action = _ => false });
+        }
         Selection? selected = null;
         string? checkError = null;
         try { selected = await manager.Latest(source, false, token); }
@@ -290,13 +327,25 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         {
             foreach (var asset in selected.Assets)
             {
-                string verb = command == "replace" ? "Replace using" : "Install / update / bind";
+                if (command == "bind")
+                {
+                    results.Add(Run("Verify ID & bind — " + asset.Name,
+                        state.Detail + " · " + selected.Release.Tag + " · no install or update",
+                        () => manager.BindExisting(repo,selected.Release,asset,state.CandidateId),200));
+                    continue;
+                }
+                if (state.Status is "Bound elsewhere" or "Restart required") continue;
+                string verb = command == "replace" ? "Replace using" : existing != null ? "Update using" :
+                    source.PluginId != null ? "Install using" : "Install / update using";
                 results.Add(Run(verb + " " + asset.Name,
-                    repo + " · " + selected.Release.Tag + " · " + (asset.Size / 1024d / 1024d).ToString("0.0") +
-                    " MB · " + (existing?.Version ?? "unbound") + " · validates plugin.json before installation.",
+                    (existing != null ? "Installed v" + existing.Version + " · " : state.Detail + " · ") +
+                    selected.Release.Tag + " · " + (asset.Size / 1024d / 1024d).ToString("0.0") +
+                    " MB · validates plugin.json; may change installed files.",
                     () => manager.Apply(repo, selected.Release, asset, command == "replace"), 100));
             }
         }
+        if (command == "bind")
+            results.Add(Navigate(keyword,"Back to tracked source",repo,"source " + repo,20));
         results.Add(Open("View release notes", selected?.Release.Tag ?? repo, "https://github.com/" + repo + "/releases"));
         if (command == "source")
         {

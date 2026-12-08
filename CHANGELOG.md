@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+
+- Show explicit installed, managed, bound, bind-required, unknown, missing and recovery states in launcher source lists.
+- Add explicit bind-only action for installed plugins, including unbound fork sources; verify the ZIP ID and require confirmation without changing files.
+- Align manager workspace and update-list statuses and add binding regression tests.
+
 ## 1.4.0
 
 - Redesign the manager as a resizable list/details workspace with separate settings, contextual actions and visible release statuses.

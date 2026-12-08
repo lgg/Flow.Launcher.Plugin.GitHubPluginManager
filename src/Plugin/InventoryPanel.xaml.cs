@@ -68,8 +68,8 @@ public partial class InventoryPanel : UserControl
         entries = manager.LocalInventory().Select(row => row.Repo != null && old.TryGetValue(row.Repo,out var prev) ?
             row with { Identity = prev.Identity, Error = prev.Error } : row).ToList();
         foreach (var source in manager.Store.Snapshot().Where(s => !entries.Any(r => r.Source?.Repo == s.Repo)))
-            entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,"Not installed",
-                source.Repo,source,true,source.Pending != null ? "Recovery pending" : "Tracked source"));
+            entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,source.PluginId == null ? "Unknown" : "Not installed",
+                source.Repo,source,true,source.Pending != null ? "Recovery pending" : source.PluginId == null ? "Not bound · installation unknown" : "Not installed"));
         ApplyFilter();
     }
 
@@ -78,8 +78,8 @@ public partial class InventoryPanel : UserControl
         if (refresh) { releases.Clear(); releaseStatuses.Clear(); ApplyFilter(); }
         entries = await manager.Discover(refresh,token);
         foreach (var source in manager.Store.Snapshot().Where(s => !entries.Any(r => r.Source?.Repo == s.Repo)))
-            entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,"Not installed",source.Repo,source,true,
-                source.Pending != null ? "Recovery pending" : "Tracked source"));
+            entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,source.PluginId == null ? "Unknown" : "Not installed",source.Repo,source,true,
+                source.Pending != null ? "Recovery pending" : source.PluginId == null ? "Not bound · installation unknown" : "Not installed"));
         ApplyFilter();
     }
 
@@ -102,7 +102,7 @@ public partial class InventoryPanel : UserControl
         ShowSelection();
         ResultCount.Text = $"{rows.Count} shown";
         EmptyList.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Summary.Text = $"{entries.Count(r => r.Version != "Not installed")} installed · {manager.Store.Snapshot().Count} tracked sources · " +
+        Summary.Text = $"{entries.Count(r => r.Version is not ("Not installed" or "Unknown"))} installed · {manager.Store.Snapshot().Count} tracked sources · " +
             $"{entries.Count(r => r.Status == "Managed")} verified managed · {entries.Count(r => r.Identity?.Fork == true)} detected forks";
     }
 
@@ -158,7 +158,9 @@ public partial class InventoryPanel : UserControl
         ReleaseSection.Visibility = source && !pending ? Visibility.Visible : Visibility.Collapsed;
         Advanced.Visibility = selected?.Source != null ? Visibility.Visible : Visibility.Collapsed;
         RecoverySection.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
-        ImportButton.Visibility = selected?.Source?.PluginId == null && selected?.Id.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ImportButton.Visibility = selected?.Source == null && selected?.Id.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BindButton.Visibility = selected?.Source is { PluginId: null } ? Visibility.Visible : Visibility.Collapsed;
+        BindButton.IsEnabled = !busy && source && !pending && asset && selected?.Source is { PluginId: null };
         InstallButton.Visibility = selected?.Source != null ? Visibility.Visible : Visibility.Collapsed;
         CheckButton.IsEnabled = !busy && source && !pending;
         ImportButton.IsEnabled = !busy && asset && selected?.CanImport == true;
@@ -200,7 +202,7 @@ public partial class InventoryPanel : UserControl
         if (release == null) return "No compatible release ZIP";
         var current = Versions.Parse(row.Version);
         var target = Versions.Parse(release.Release.Tag,true);
-        string state = row.Version == "Not installed" ? "Ready to install" : current == null || target == null ? "Inspect package" :
+        string state = row.Version == "Unknown" ? "Verify package ID" : row.Version == "Not installed" ? "Ready to install" : current == null || target == null ? "Inspect package" :
             target > current ? "Update available" : "No newer release tag";
         return $"{state} · {release.Release.Tag} · {release.Assets.Count} ZIP(s)";
     }
@@ -247,6 +249,11 @@ public partial class InventoryPanel : UserControl
     {
         if (selected is { } row && selectedRelease is { } release && Assets.SelectedItem is Asset asset)
             await Work(_ => Mutate(() => manager.Import(row,release,asset)));
+    }
+    private async void Bind_Click(object sender,RoutedEventArgs e)
+    {
+        if (selected is { Source: { PluginId: null } source } row && selectedRelease is { } release && Assets.SelectedItem is Asset asset)
+            await Work(_ => Mutate(() => manager.BindExisting(source.Repo,release.Release,asset,row.Id.Length == 0 ? null : row.Id)));
     }
     private async void Install_Click(object sender,RoutedEventArgs e) => await Apply(false);
     private async void Replace_Click(object sender,RoutedEventArgs e) => await Apply(true);

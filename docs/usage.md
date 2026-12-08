@@ -88,3 +88,7 @@ A normal update uses the host's supported update API and leaves the plugin's sep
 - Plugin code is trusted only by the user. Inspect the repository, release and manifest before approving it. Backups protect binary files; they are not a full system snapshot.
 - Flow's native installer controls minimum host version prompts, final filesystem installation and settings. If it refuses installation, the manager reports the error and retains backups.
 
+
+## Binding existing installations
+
+`ghpm list` checks local metadata without downloading releases. A matching repository URL is a candidate, not package-ID proof. A source without a known ID or local match is labelled Not bound / installation unknown, not Not installed. Select Bind required or run `ghpm bind owner/repo`, choose a ZIP and confirm its verified installed ID. Binding never installs or updates, even if the release is newer. A fork may have a different URL from the installed plugin; explicit bind can match its package ID. A plugin already linked to another source must be untracked there first.

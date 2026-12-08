@@ -248,9 +248,8 @@ internal sealed partial class Manager
         return Task.CompletedTask;
     }
 
-    internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true)
+    private void ValidateReleaseAsset(Source source, Release release, Asset asset)
     {
-        var source = Require(repo);
         EnsureNotPending(source);
         if (release.Draft || ((release.Prerelease || Releases.LooksPrerelease(release.Tag)) && !source.Prerelease))
             throw new InvalidOperationException("Release is no longer allowed by this source.");
@@ -258,6 +257,48 @@ internal sealed partial class Manager
         if (pattern != null && !pattern.IsMatch(asset.Name)) throw new InvalidOperationException("Asset no longer matches the configured filter.");
         if (!Releases.IsCompatible(asset.Name, architecture) || !release.Assets.Contains(asset))
             throw new InvalidOperationException("Asset is not a compatible member of this release.");
+    }
+
+    internal async Task<bool> BindExisting(string repo, Release release, Asset asset, string? expectedId = null)
+    {
+        var source = Require(repo);
+        if (source.PluginId != null) throw new InvalidOperationException("This source is already bound.");
+        ValidateReleaseAsset(source,release,asset);
+        string raw = NewArchive(), normalized = NewArchive();
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            await GitHub.DownloadAsync(repo,asset,raw,timeout.Token);
+            var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            ValidateIdentity(source,manifest);
+            if (expectedId != null && !string.Equals(expectedId,manifest.ID,StringComparison.Ordinal))
+                throw new InvalidDataException("Release ID does not match the detected local candidate. Nothing was linked.");
+            var existing = Installed(manifest.ID);
+            if (existing == null)
+            {
+                api.ShowMsg("No installed match",manifest.Name + " is not loaded. Use install if desired. Nothing was changed.");
+                return false;
+            }
+            EnsureUserPlugin(existing);
+            if (Modified(existing.ID)) throw new InvalidOperationException("Restart Flow Launcher before binding.");
+            if (!string.Equals(existing.ID,manifest.ID,StringComparison.Ordinal))
+                throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
+            if (api.ShowMsgBox($"Link installed {existing.Name} {existing.Version} to {repo}?\nRelease: {manifest.Version}\nVerified plugin ID: {manifest.ID}\nNo install, update or file changes. This does not prove the origin of the installed build. Only link trusted sources.",
+                "Bind existing plugin",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return false;
+            if (Require(repo) != source) throw new InvalidOperationException("Source changed; review it again.");
+            ValidateIdentity(source,manifest);
+            if (Modified(existing.ID)) throw new InvalidOperationException("Restart Flow Launcher before binding.");
+            Store.Put(source with { PluginId = manifest.ID, Name = existing.Name });
+            api.ShowMsg("Source bound",existing.Name + " " + existing.Version + " · installed files unchanged.");
+            return true;
+        }
+        finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
+    }
+
+    internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true)
+    {
+        var source = Require(repo);
+        ValidateReleaseAsset(source,release,asset);
         string raw = NewArchive(), normalized = NewArchive();
         try
         {

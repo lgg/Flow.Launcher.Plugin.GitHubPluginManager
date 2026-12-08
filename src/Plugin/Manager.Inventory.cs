@@ -8,7 +8,7 @@ using System.Windows;
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
 internal sealed record InventoryRow(string Id, string Name, string Version, string? Repo, Source? Source,
-    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null, string? ReleaseSummary = null)
+    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null, string? ReleaseSummary = null, string? CandidateRepo = null)
 {
     public string Repository => Repo ?? "No GitHub source";
     public string Kind => !UserPlugin ? "Built-in / external" : Identity == null ? "Not checked" :
@@ -16,6 +16,8 @@ internal sealed record InventoryRow(string Id, string Name, string Version, stri
     public string Detail => Error ?? (CatalogRepo != null && CatalogRepo != Repo ? "Store: " + CatalogRepo : Kind);
     public bool CanImport => UserPlugin && Id.Length > 0 && Version != "Not installed" && Repo != null && Source?.PluginId == null && Identity != null && Error == null;
 }
+
+internal sealed record SourceState(string Name,string Status,string Detail,int Priority,string Action,string? CandidateId = null);
 
 internal sealed partial class Manager
 {
@@ -141,14 +143,47 @@ internal sealed partial class Manager
                 .Where(x => x != null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             string? catalogRepo = catalogRepos.Length == 1 ? catalogRepos[0] : null;
             var bound = sources.SingleOrDefault(s => string.Equals(s.PluginId,p.ID,StringComparison.OrdinalIgnoreCase));
-            string? repo = bound?.Repo ?? Inventory.Candidate(p.Website,catalogRepo);
+            string? candidate = Inventory.Candidate(p.Website,catalogRepo);
+            string? repo = bound?.Repo ?? candidate;
             var source = bound ?? sources.FirstOrDefault(s => s.Repo == repo && s.PluginId == null);
-            string status = !user ? "Built-in / external / duplicate" : bound == null ? "Untracked" :
+            string status = !user ? "Built-in / external / duplicate" : bound == null ?
+                (Modified(p.ID) ? "Restart required" : source != null ? "Bind required" : "Untracked") :
                 bound.Pending != null || Modified(p.ID) ? "Restart / recovery pending" :
                 IsManaged(p,bound) ? "Managed" : "Tracked";
-            result.Add(new(p.ID,p.Name,p.Version,repo,source,user,status,catalogRepo));
+            result.Add(new(p.ID,p.Name,p.Version,repo,source,user,status,catalogRepo,CandidateRepo: candidate));
         }
         return result.OrderBy(p => p.Name,StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    // URL matches are candidates, not proof of package identity.
+    internal SourceState DescribeSource(Source source,IReadOnlyList<InventoryRow> local)
+    {
+        string name = source.Name ?? source.Repo;
+        if (source.Pending is { } pending)
+            return new(name,"Recovery pending","Pending " + pending.Kind + " → " + pending.Version + " · restart / resume",150,"source");
+        if (Modified(source.PluginId))
+            return new(name,"Restart required","Restart Flow Launcher to load the changed plugin",140,"restart");
+        if (source.PluginId != null)
+        {
+            var installed = local.SingleOrDefault(r => string.Equals(r.Id,source.PluginId,StringComparison.OrdinalIgnoreCase));
+            if (installed == null) return new(name,"Not installed","Previously bound ID is not loaded · install again",70,"source");
+            if (!installed.UserPlugin) return new(installed.Name,"Blocked","Duplicate, built-in or external plugin · resolve before changing",130,"source");
+            return new(installed.Name,"Installed · " + (installed.Status == "Managed" ? "Managed" : "Bound"),
+                "Installed v" + installed.Version + " · " + (installed.Status == "Managed" ? "verified package" : "source linked"),60,"source");
+        }
+        var matches = local.Where(r => string.Equals(r.CandidateRepo,source.Repo,StringComparison.OrdinalIgnoreCase)).ToList();
+        if (matches.Count > 1)
+            return new(name,"Ambiguous match",matches.Count + " local candidates · verify release ID before binding",125,"bind");
+        if (matches.Count == 1)
+        {
+            var row = matches[0];
+            if (!row.UserPlugin) return new(row.Name,"Blocked","Local candidate is duplicate, built-in or external",130,"source");
+            if (Modified(row.Id)) return new(row.Name,"Restart required","Local candidate changed · restart before binding",140,"restart");
+            if (row.Source?.PluginId != null)
+                return new(row.Name,"Bound elsewhere","Installed v" + row.Version + " · linked to " + row.Source.Repo,135,"source");
+            return new(row.Name,"Bind required","Installed v" + row.Version + " · candidate found · verify ID and link only",120,"bind",row.Id);
+        }
+        return new(name,"Not bound","Installation unknown · verify a release ZIP to find a local match, or install explicitly",90,"source");
     }
 
     internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)

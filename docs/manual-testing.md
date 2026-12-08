@@ -27,3 +27,5 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 
 - Launch on each monitor (including left/above primary), at mixed 100%/150% DPI, with a top or side taskbar. Verify the entire caption is visible and the window fits the work area. Move the window partially outside the work area, invoke ghpm gui again, and verify recovery.
 - Resize the manager from wide to narrow; inspect list/details reflow, independent scroll areas, keyboard focus, empty search, batch release results, and switching to Settings without losing the selection.
+
+- Add an already-installed repository without binding, run ghpm list, confirm Bind required and installed version appear. Select it and verify bind-only does not install a newer ZIP. Add a different fork URL and verify unknown installation status until its package ID is checked. Confirm duplicate bindings are refused, missing plugins are not installed by bind, and restart/recovery states remain prominent.
