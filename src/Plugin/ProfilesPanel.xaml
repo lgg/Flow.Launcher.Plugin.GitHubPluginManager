@@ -1,0 +1,94 @@
+<UserControl x:Class="Flow.Launcher.Plugin.GitHubPluginManager.ProfilesPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Foreground="{DynamicResource Color05B}">
+ <UserControl.Resources>
+  <Style TargetType="Button"><Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="MinHeight" Value="32"/></Style>
+  <Style TargetType="TextBox"><Setter Property="Padding" Value="7"/><Setter Property="MinHeight" Value="32"/></Style>
+ </UserControl.Resources>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel Margin="0,0,0,12">
+   <TextBlock Text="Portable profiles" FontSize="20" FontWeight="SemiBold"/>
+   <TextBlock Text="Move a Flow Launcher setup between devices. Review changes before applying them." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,5,0,0"/>
+  </StackPanel>
+  <TabControl Grid.Row="1" x:Name="Views" Background="Transparent">
+   <TabItem Header="Import / compare">
+    <Grid Margin="12">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <StackPanel>
+      <TextBlock Text="Local JSON/ZIP or GitHub profile reference" FontWeight="SemiBold"/>
+      <DockPanel Margin="0,6,0,0">
+       <Button DockPanel.Dock="Right" Content="Browse…" Click="Browse_Click"/>
+       <TextBox x:Name="Location" AutomationProperties.Name="Profile location"/>
+      </DockPanel>
+      <WrapPanel Margin="0,8,0,0" x:Name="LoadActions">
+       <Button Content="Load and compare" Click="Load_Click"/>
+       <Button Content="Resume last profile" Click="Resume_Click"/>
+       <Button Content="Refresh comparison" Click="Compare_Click"/>
+      </WrapPanel>
+     </StackPanel>
+     <TextBlock Grid.Row="1" x:Name="PreviewHeader" Text="No profile loaded." TextWrapping="Wrap" Margin="0,10,0,8"/>
+     <DataGrid Grid.Row="2" x:Name="PlanRows" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" HeadersVisibility="Column" Background="Transparent" AutomationProperties.Name="Profile comparison">
+      <DataGrid.Columns>
+       <DataGridCheckBoxColumn Header="Apply" Binding="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" Width="55"/>
+       <DataGridTextColumn Header="Plugin" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
+       <DataGridTextColumn Header="Action" Binding="{Binding Action}" IsReadOnly="True" Width="135"/>
+       <DataGridTextColumn Header="Details" Binding="{Binding Detail}" IsReadOnly="True" Width="2*"/>
+       <DataGridTextColumn Header="Result" Binding="{Binding Result}" IsReadOnly="True" Width="135"/>
+      </DataGrid.Columns>
+     </DataGrid>
+     <WrapPanel Grid.Row="3" Margin="0,10,0,0">
+      <Button x:Name="ApplyButton" Content="Apply selected" Click="Apply_Click" IsEnabled="False"/>
+      <Button Content="Restart Flow Launcher" Click="Restart_Click"/>
+     </WrapPanel>
+    </Grid>
+   </TabItem>
+   <TabItem Header="Export">
+    <Grid Margin="12">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <TextBlock Text="Select installed plugins and tracked sources. Only explicitly selected JSON settings files are included; review any sensitive or machine-specific values before sharing." TextWrapping="Wrap"/>
+     <DockPanel Grid.Row="1" Margin="0,8,0,8">
+      <Button DockPanel.Dock="Right" Content="Read current setup" Click="ExportRefresh_Click"/>
+      <TextBox x:Name="ExportName" Text="Flow Launcher setup" AutomationProperties.Name="Profile name"/>
+     </DockPanel>
+     <DataGrid Grid.Row="2" x:Name="ExportRows" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="Export plugin selection">
+      <DataGrid.Columns>
+       <DataGridCheckBoxColumn Header="Include" Binding="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" Width="65"/>
+       <DataGridTextColumn Header="Plugin" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
+       <DataGridTextColumn Header="Source" Binding="{Binding Source}" IsReadOnly="True" Width="100"/>
+       <DataGridTextColumn Header="Settings" Binding="{Binding SettingsSummary}" IsReadOnly="True" Width="2*"/>
+      </DataGrid.Columns>
+     </DataGrid>
+     <WrapPanel Grid.Row="3" Margin="0,10,0,0">
+      <Button Content="Include settings files…" Click="SettingsFiles_Click"/>
+      <Button Content="Clear selected settings" Click="ClearSettings_Click"/>
+      <Button Content="Save profile…" Click="Export_Click"/>
+     </WrapPanel>
+     <TextBlock Grid.Row="4" Margin="0,10,0,0" Text="Export JSON for plugins only, or ZIP for a portable bundle with settings. Tokens, archives and manager internals are excluded." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}"/>
+    </Grid>
+   </TabItem>
+   <TabItem Header="Saved profiles">
+    <Grid Margin="12">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <StackPanel>
+      <TextBlock Text="Keep named local or GitHub profile references. Refresh and compare explicitly; no automatic overwrite." TextWrapping="Wrap"/>
+      <TextBlock Text="Name" Margin="0,8,0,3"/>
+      <TextBox x:Name="SavedName" AutomationProperties.Name="Saved profile name"/>
+      <TextBlock Text="Location" Margin="0,8,0,3"/>
+      <TextBox x:Name="SavedLocation" AutomationProperties.Name="Saved profile location"/>
+      <WrapPanel Margin="0,8,0,0"><Button Content="Save reference" Click="SaveReference_Click"/><Button Content="Remove selected" Click="RemoveReference_Click"/></WrapPanel>
+     </StackPanel>
+     <ListBox Grid.Row="1" x:Name="SavedRows" SelectionChanged="Saved_Changed" Margin="0,10,0,10">
+      <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4"><TextBlock Text="{Binding Name}" FontWeight="SemiBold"/><TextBlock Text="{Binding Location}" TextWrapping="Wrap"/><TextBlock Text="{Binding LastAppliedRevision}" Foreground="{DynamicResource Color04B}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <Button Grid.Row="2" HorizontalAlignment="Left" Content="Compare selected profile" Click="LoadReference_Click"/>
+    </Grid>
+   </TabItem>
+  </TabControl>
+  <DockPanel Grid.Row="2" Margin="0,12,0,0">
+   <Button DockPanel.Dock="Right" x:Name="CancelButton" Content="Cancel" Click="Cancel_Click" IsEnabled="False"/>
+   <TextBlock x:Name="Status" Text="Ready" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+  </DockPanel>
+ </Grid>
+</UserControl>

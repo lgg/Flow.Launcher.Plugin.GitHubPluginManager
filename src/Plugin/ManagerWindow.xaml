@@ -31,6 +31,7 @@
         <DockPanel Margin="0,0,0,14" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <RadioButton x:Name="InventoryTab" Content="Plugins" Style="{StaticResource NavigationTab}" GroupName="ManagerNav" IsChecked="True" Checked="Navigate" Margin="0,0,4,0"/>
+                <RadioButton x:Name="ProfilesTab" Content="Profiles" Style="{StaticResource NavigationTab}" GroupName="ManagerNav" Checked="Navigate" Margin="0,0,4,0"/>
                 <RadioButton x:Name="SettingsTab" Content="Settings" Style="{StaticResource NavigationTab}" GroupName="ManagerNav" Checked="Navigate"/>
             </StackPanel>
             <StackPanel>
@@ -39,6 +40,7 @@
             </StackPanel>
         </DockPanel>
         <ContentControl Grid.Row="1" x:Name="InventoryHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+        <ContentControl Grid.Row="1" x:Name="ProfilesHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
         <ScrollViewer Grid.Row="1" x:Name="SettingsHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
     </Grid>
 </Window>

@@ -64,7 +64,9 @@ internal sealed partial class Manager
     internal PortableProfile ExportProfile()
     {
         var local = LocalInventory();
-        var catalog = api.GetPluginManifest() ?? [];
+        IReadOnlyList<UserPlugin> catalog;
+        try { catalog = api.GetPluginManifest() ?? []; }
+        catch { catalog = []; }
         var sources = Store.Snapshot();
         var metadata = UniqueMetadata(api.GetAllPlugins().Select(x=>x.Metadata))
             .Where(x=>Packages.ValidId(x.ID)).GroupBy(x=>x.ID,StringComparer.OrdinalIgnoreCase)
@@ -89,6 +91,31 @@ internal sealed partial class Manager
             result.Add(new(source.PluginId ?? source.Repo,source.Name ?? source.Repo,"github",source.PluginId,source.Repo,"latest",
                 "track",source.Prerelease,source.AssetPattern,Install:false));
         return new(1,"Flow Launcher setup",result.OrderBy(p=>p.Key,StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    internal string? ProfileSettingsDirectory(string id)
+    {
+        if (string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase)) return null;
+        var plugin=Installed(id);
+        if (plugin==null || Modified(id) || string.IsNullOrWhiteSpace(plugin.PluginSettingsDirectoryPath)) return null;
+        var root=Path.Combine(api.GetDataDirectory(),"Settings","Plugins");
+        string relative=Path.GetRelativePath(root,plugin.PluginSettingsDirectoryPath);
+        if (relative.Contains(Path.DirectorySeparatorChar) || relative.Contains(Path.AltDirectorySeparatorChar)) return null;
+        try { return Profiles.SafeLocalPath(root,relative); } catch { return null; }
+    }
+
+    internal async Task<(ProfileSettings Setting,byte[] Bytes)> ReadExportSetting(ProfilePlugin plugin,string path,CancellationToken token)
+    {
+        var root=ProfileSettingsDirectory(plugin.Id ?? "") ?? throw new InvalidOperationException("Plugin settings location is unavailable.");
+        string target=Path.GetRelativePath(root,Path.GetFullPath(path)).Replace('\\','/');
+        Profiles.ValidateSettingsTarget(target);
+        var safe=Profiles.SafeLocalPath(root,target);
+        await using var stream=File.OpenRead(safe);
+        var bytes=await Profiles.ReadBoundedAsync(stream,Profiles.MaxFile,token);
+        var hash=Profiles.Hash(bytes);
+        Profiles.ValidateSettingsBytes(bytes,hash);
+        string relative="settings/"+plugin.Id+"/"+target;
+        return (new ProfileSettings(relative,target,hash),bytes);
     }
 
     internal async Task<List<ProfileStep>> PlanProfile(PortableProfile profile,CancellationToken token)
@@ -182,9 +209,11 @@ internal sealed partial class Manager
     private Task<Selection?> ProfileRelease(Source source,ProfilePlugin entry,CancellationToken token) =>
         entry.Version is null or "latest" ? Latest(source,false,token) : GitHub.TaggedAsync(source,entry.Version,architecture,token);
 
-    internal async Task<ProfileResult[]> ApplyProfile(LoadedProfile bundle,IReadOnlyCollection<string> selected,Action<ProfileResult> progress,CancellationToken token)
+    internal async Task<ProfileResult[]> ApplyProfile(LoadedProfile bundle,IReadOnlyCollection<ProfileStep> approved,Action<ProfileResult> progress,CancellationToken token)
     {
         Profiles.Validate(bundle.Profile);
+        var selected = approved.Select(s=>s.Plugin.Key).ToArray();
+        var approvedByKey = approved.ToDictionary(s=>s.Plugin.Key,StringComparer.OrdinalIgnoreCase);
         var results = new List<ProfileResult>();
         void Record(ProfileResult result)
         {
@@ -203,6 +232,12 @@ internal sealed partial class Manager
             {
                 var step = await PlanEntry(entry,token);
                 action = step.Action;
+                var reviewed = approvedByKey[entry.Key];
+                if (step.Action != reviewed.Action || step.Detail != reviewed.Detail)
+                {
+                    Record(new(entry.Key,action,"Review","State or release changed after preview; compare again."));
+                    continue;
+                }
                 if (!step.Allowed) { Record(new(entry.Key,action,action=="Skip"?"Satisfied":"Skipped",step.Detail)); continue; }
                 string? detail = await ExecuteProfileStep(step,token);
                 Record(new(entry.Key,action,detail == null ? "Applied" : "Review",detail ?? "Operation completed."));

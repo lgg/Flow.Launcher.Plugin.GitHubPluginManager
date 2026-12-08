@@ -51,6 +51,13 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                 case "gui":
                     return [new Result { Title = "Open GitHub Plugin Manager", SubTitle = "Installed plugins, sources, updates and settings", IcoPath = Icon, Score = 100,
                         Action = _ => { manager.OpenManagerWindow(); return true; } }];
+                case "export":
+                case "profile":
+                    string view = command == "export" ? "export" : arg.Length == 0 ? "import" : arg.ToLowerInvariant();
+                    if (view is not ("export" or "import" or "check" or "apply" or "saved" or "resume"))
+                        return [Info("Unknown profile command","Use ghpm profile import/check/apply/resume/saved or ghpm export.")];
+                    return [new Result { Title = "Open portable profiles — " + view, SubTitle = "Review and confirm profile changes in the manager window", IcoPath = Icon, Score = 100,
+                        Action = _ => { manager.OpenManagerWindow(view); return true; } }];
                 case "installed":
                 case "forks":
                 case "untracked":
@@ -154,6 +161,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             ("untracked", "Untracked plugins", "Discover local GitHub source candidates."),
             ("import all", "Import all candidates", "Verify package identities and explicitly approve sources."),
             ("add ", "Add repository", "Track a public or authorized private GitHub repository."),
+            ("profile", "Portable profiles", "Import, compare and restore a setup from local files or GitHub."),
+            ("export", "Export portable profile", "Select plugins and settings to export as JSON or ZIP."),
             ("list", "Tracked sources", "See installed, bound, unbound and pending sources."),
             ("bind ", "Bind existing plugin", "Verify a release ID and link an installed plugin without installing or updating."),
             ("adopt ", "Take installed plugin under management", "Adopt or verify the current build without installing, updating or restarting."),
