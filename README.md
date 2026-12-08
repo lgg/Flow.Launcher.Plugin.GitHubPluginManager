@@ -179,11 +179,12 @@ For all commands, options and recovery steps, see the [usage guide](docs/usage.m
 
 ## Safety and limitations
 
-- Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. These checks do not prove that plugin code is trustworthy.
+- Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. Verification of installed release files rejects unexpected payloads; only bounded, non-binary UTF-8 diagnostic logs directly under `logs/` may be excluded. These checks do not prove that plugin code is trustworthy.
+- Failed forward updates restore the previous source binding when the original package is demonstrably intact. If Flow may have partially installed a package, both archives and the recovery journal are retained for review and resume.
 - The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
 - GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
 - Only eligible JSON settings and approved raster icons are portable. Credentials, history, caches, other binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.
-- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot downgrade or replace itself this way. Offline settings restore requires Flow Launcher to be closed.
+- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot downgrade or replace itself this way. Offline settings restore requires Flow Launcher to be closed; the helper reserves Flow's per-user startup mutex while writing settings.
 
 ## Documentation
 

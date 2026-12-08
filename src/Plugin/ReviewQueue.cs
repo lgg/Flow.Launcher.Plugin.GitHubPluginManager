@@ -3,8 +3,10 @@ namespace Flow.Launcher.Plugin.GitHubPluginManager;
 // Explicit launcher review actions outlive individual keystroke/query cancellation.
 internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
 {
-    private sealed record Entry(DateTimeOffset Created,Task<T> Task,bool Invalidated = false);
+    private sealed record Entry(DateTimeOffset Created,Task<T> Task,bool Invalidated = false,DateTimeOffset? Completed = null);
     private readonly object gate = new();
+    private readonly TimeProvider clock;
+    internal ReviewQueue(TimeProvider? clock = null) => this.clock = clock ?? TimeProvider.System;
     private readonly Dictionary<TKey,Entry> entries = new();
     private readonly CancellationTokenSource lifetime = new();
     private bool disposed;
@@ -14,10 +16,14 @@ internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
         lock (gate)
         {
             if (!entries.TryGetValue(key,out var entry)) return null;
-            if (entry.Task.IsCompleted && (entry.Invalidated || DateTimeOffset.UtcNow - entry.Created >= TimeSpan.FromMinutes(5)))
+            if (entry.Task.IsCompleted)
             {
-                entries.Remove(key);
-                return null;
+                if (entry.Invalidated || entry.Completed is { } completed && clock.GetUtcNow() - completed >= TimeSpan.FromMinutes(5))
+                {
+                    entries.Remove(key);
+                    return null;
+                }
+                if (entry.Completed == null) entries[key] = entry with { Completed = clock.GetUtcNow() };
             }
             return entry.Task;
         }
@@ -38,7 +44,13 @@ internal sealed class ReviewQueue<TKey,T> : IDisposable where TKey : notnull
             }
             var token = lifetime.Token;
             var task = Task.Run(() => work(token),token);
-            entries[key] = new(DateTimeOffset.UtcNow,task);
+            entries[key] = new(clock.GetUtcNow(),task);
+            _ = task.ContinueWith(completed =>
+            {
+                lock (gate)
+                    if (entries.TryGetValue(key,out var entry) && ReferenceEquals(entry.Task,completed) && entry.Completed == null)
+                        entries[key] = entry with { Completed = clock.GetUtcNow() };
+            },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
             return (task,true);
         }
     }

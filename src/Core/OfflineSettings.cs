@@ -11,8 +11,7 @@ public sealed record OfflineOutcome(string Status,string Detail);
 internal sealed record OfflineChange(string Target,string DesiredHash,string? OriginalHash);
 internal sealed record OfflineTransaction(string RequestHash,OfflineChange[] Changes,string Status);
 
-// No profile-supplied absolute destinations, executables or commands. The manager stages only
-// resolved local metadata paths and the helper writes after the host has exited.
+// The helper accepts only manager-staged relative settings targets, not profile-supplied commands.
 public static class OfflineSettings
 {
     private static readonly JsonSerializerOptions Json = new(){WriteIndented=true,MaxDepth=64};
@@ -229,7 +228,7 @@ public static class OfflineSettings
         }
         catch
         {
-            // If Flow restarted, do not overwrite live files. The prepared journal remains resumable.
+            // Stop rollback if the host becomes active; the prepared journal remains resumable.
             ensureHostStopped();
             for(int i=tx.Changes.Length-1;i>=0;i--)
             {

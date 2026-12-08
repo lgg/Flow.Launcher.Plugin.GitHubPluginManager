@@ -158,15 +158,20 @@ public static class Packages
         SafePath(m.IcoPath.Replace('\\','/'));
     }
 
-    // Compare the validated payload, rather than ZIP bytes or a version string.
-    // ZIP metadata and compression can differ while the installed payload is identical.
-    public static bool MatchesDirectory(string archive, string directory)
+    // Release verification can exclude narrowly identified diagnostic logs; recovery compares every file.
+    public static bool MatchesDirectory(string archive, string directory, bool allowDiagnosticLogs = false)
     {
         if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
         using var zip = ZipFile.OpenRead(archive);
+        var expectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var expectedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in zip.Entries)
         {
             var relative = SafePath(entry.FullName);
+            for (int slash = relative.IndexOf('/'); slash >= 0; slash = relative.IndexOf('/',slash + 1))
+                expectedDirectories.Add(relative[..slash]);
+            if (entry.FullName.EndsWith('/')) expectedDirectories.Add(relative);
+            else expectedFiles.Add(relative);
             string path = directory;
             foreach (var segment in relative.Split('/'))
             {
@@ -184,7 +189,48 @@ public static class Packages
             using var actual = File.OpenRead(path);
             if (!SHA256.HashData(expected).AsSpan().SequenceEqual(SHA256.HashData(actual))) return false;
         }
-        return true;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int count = 0;
+        long diagnosticBytes = 0;
+        bool Walk(string current)
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(current))
+            {
+                if (++count > EntryLimit) return false;
+                string relative = SafePath(Path.GetRelativePath(directory,path).Replace('\\','/'));
+                if (!seen.Add(relative)) return false;
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    if (!expectedDirectories.Contains(relative) &&
+                        !(allowDiagnosticLogs && relative.Equals("logs",StringComparison.OrdinalIgnoreCase))) return false;
+                    if (!Walk(path)) return false;
+                }
+                else if (!expectedFiles.Contains(relative))
+                {
+                    if (!allowDiagnosticLogs || !relative.StartsWith("logs/",StringComparison.OrdinalIgnoreCase) ||
+                        relative.Count(c => c == '/') != 1 || !relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    using var log = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+                    if (log.Length > 2L*1024*1024 || (diagnosticBytes += log.Length) > 16L*1024*1024) return false;
+                    using var reader = new StreamReader(log,new System.Text.UTF8Encoding(false,true),detectEncodingFromByteOrderMarks:false);
+                    char[] buffer = new char[4096];
+                    int read, total = 0;
+                    try
+                    {
+                        while ((read = reader.Read(buffer,0,buffer.Length)) != 0)
+                        {
+                            total += read;
+                            if (total > 2*1024*1024 || buffer.AsSpan(0,read).Contains('\0')) return false;
+                        }
+                    }
+                    catch (System.Text.DecoderFallbackException) { return false; }
+                }
+            }
+            return true;
+        }
+        return Walk(directory);
     }
 
     public static void BackupDirectory(string directory, string output)

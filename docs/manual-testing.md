@@ -42,3 +42,11 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - While GitHub is slow, enter another launcher query; the check continues independently. Repeat the command to see checking status. Select Review results from the completion notification, or repeat the command, and verify the release ZIP and version.
 - Select a package and verify the download/validation notification, confirmation where required, and restart prompt after a successful install or update.
 - Repeat for an existing tracked source and `ghpm update`. Disconnect GitHub or simulate a timeout: an actionable failure and retry action must appear; reconnect and retry. Multiple selections of an in-flight check must not start duplicate requests.
+
+## Audit regression checklist
+
+- Add an unexpected DLL, script, binary disguised as a log or linked directory to a verified plugin: its release verification must fail. A small UTF-8 `logs/runtime.log` is permitted; rollback comparison remains exact.
+- Reject a newer package in Flow without filesystem changes: the prior source and receipt must remain unchanged. Simulate install-new/remove-old failure: keep the original and new ZIPs plus update journal; refuse cancellation with both directories present. After resolving the conflict, resume and verify the installed package.
+- Change a source policy while a release check is running: expect an explicit refresh notification and no stale install action. Track a new source while verification of other installed packages is active: release checking must not wait for the label refresh.
+- Verify a structurally plausible but undecodable raster is rejected. Test ordinary PNG, JPEG, GIF (including frames) and BMP import/export.
+- During offline settings restore, attempt to start Flow: normal startup is refused while the helper holds the per-user mutex. After completion, Flow starts normally. If the host is detected, stop writes and retain the transaction journal.

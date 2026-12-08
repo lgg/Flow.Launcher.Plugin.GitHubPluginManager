@@ -11,7 +11,13 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     private PluginInitContext context = null!;
     private Manager? manager;
     private string? startupError;
-    private sealed record ReviewKey(string Command, Source? Source, long Credentials);
+    private sealed record ReviewKey(string Keyword, string Command, Source? Source, long Credentials, long StateRevision);
+    private int disposed;
+    private ReviewKey ReviewIdentity(string keyword,string command,Source? source) =>
+        new(keyword,command,source,manager!.GitHub.CredentialGeneration,manager.Store.Revision);
+    private bool IsCurrent(ReviewKey key) => manager != null &&
+        key.Credentials == manager.GitHub.CredentialGeneration && key.StateRevision == manager.Store.Revision &&
+        (key.Source == null || manager.Store.Find(key.Source.Repo) == key.Source);
     private readonly ReviewQueue<ReviewKey,List<Result>> reviews = new();
     public Main() { }
     internal Main(PluginInitContext ctx,Manager testManager)
@@ -37,6 +43,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
 
     public void Dispose()
     {
+        Interlocked.Exchange(ref disposed,1);
         reviews.Dispose();
         manager?.StopWatch();
     }
@@ -414,7 +421,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
     private List<Result> Review(string keyword,string command,Source? source,Func<CancellationToken,Task<List<Result>>> work)
     {
         command = command.Trim();
-        var key = new ReviewKey(command,source,manager!.GitHub.CredentialGeneration);
+        var key = ReviewIdentity(keyword,command,source);
         var task = reviews.Find(key);
         if (task is { IsCompleted: false })
             return [Info("Checking GitHub…",command + " · a notification will appear when the check finishes.")];
@@ -439,10 +446,20 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
 
     private async Task TrackThenReview(string keyword,string repo,string command)
     {
-        await manager!.Run(() => manager.Add(repo));
-        if (manager.Store.Find(repo) is not { } source) return;
-        var key = new ReviewKey(command + " " + repo,source,manager.GitHub.CredentialGeneration);
-        await StartReview(keyword,key,ct => SourceResults(keyword,repo,command,ct));
+        try
+        {
+            context.API.ShowMsg("Tracking GitHub source",repo + " · preparing release check.");
+            await manager!.TrackForReview(repo);
+            var source = manager.Require(repo);
+            var key = ReviewIdentity(keyword,command + " " + repo,source);
+            await StartReview(keyword,key,ct => SourceResults(keyword,repo,command,ct));
+        }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref disposed) != 0) return;
+            context.API.ShowMsgWithButton("GitHub source could not be tracked","Review / retry",
+                () => context.API.ChangeQuery(keyword + " " + command + " " + repo,true),ReviewError(ex));
+        }
     }
 
     private async Task StartReview(string keyword,ReviewKey key,Func<CancellationToken,Task<List<Result>>> work)
@@ -450,26 +467,57 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         Task<List<Result>>? task = null;
         try
         {
-            var started = reviews.Start(key,work);
+            if (Volatile.Read(ref disposed) != 0) return;
+            if (!IsCurrent(key)) { NotifyInvalidated(keyword,key); return; }
+            var started = reviews.Start(key,async ct =>
+            {
+                var results = await work(ct);
+                foreach (var result in results)
+                {
+                    var action = result.Action;
+                    if (action == null) continue;
+                    result.Action = actionContext =>
+                    {
+                        var current = reviews.Find(key);
+                        if (!IsCurrent(key) || current?.IsCompletedSuccessfully != true ||
+                            !ReferenceEquals(current.Result,results))
+                        {
+                            NotifyInvalidated(keyword,key);
+                            return false;
+                        }
+                        return action(actionContext);
+                    };
+                }
+                return results;
+            });
             task = started.Task;
             if (!started.Started) return;
             context.API.ShowMsg("Checking GitHub",key.Command + " · waiting for release information.");
             await task;
-            if (ReferenceEquals(reviews.Find(key),task))
+            if (Volatile.Read(ref disposed) != 0) return;
+            if (IsCurrent(key) && ReferenceEquals(reviews.Find(key),task))
                 context.API.ShowMsgWithButton("GitHub check complete","Review results",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);
+            else NotifyInvalidated(keyword,key);
         }
         catch (Exception ex)
         {
-            if (task == null || ReferenceEquals(reviews.Find(key),task))
+            if (Volatile.Read(ref disposed) != 0) return;
+            if (task == null || IsCurrent(key) && ReferenceEquals(reviews.Find(key),task))
             {
                 string message = ReviewError(ex);
                 context.API.LogWarn(nameof(Main),message);
                 context.API.ShowMsgWithButton("GitHub check failed","Review / retry",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),message);
             }
+            else NotifyInvalidated(keyword,key);
         }
     }
+
+    private void NotifyInvalidated(string keyword,ReviewKey key) =>
+        context.API.ShowMsgWithButton("GitHub check needs refresh","Review / retry",
+            () => context.API.ChangeQuery(keyword + " " + key.Command,true),
+            "Plugin state or credentials changed during the check. Run it again: " + key.Command);
 
     private static Result Info(string title, string subtitle) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 100, Action = _ => false };

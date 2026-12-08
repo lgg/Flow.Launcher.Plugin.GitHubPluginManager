@@ -29,7 +29,7 @@ internal sealed partial class Manager
 
     private static Backup MakeReceipt(string path, Manifest manifest) =>
         new(Path.GetFileName(path), Packages.Hash(path), manifest.Version, DateTimeOffset.UtcNow);
-    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind == "replace" ?
+    private static Backup? ReplacementReceipt(Pending pending) => pending.Kind is "replace" or "update" ?
         new Backup(pending.FileName,pending.Sha256,pending.Version,DateTimeOffset.UtcNow) : null;
 
     internal bool IsManaged(PluginMetadata metadata, Source? source) =>
@@ -80,7 +80,7 @@ internal sealed partial class Manager
                 {
                     var receipt = source.Receipt!;
                     var directory = metadata.PluginDirectory;
-                    if (await Task.Run(() => Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),directory)) &&
+                    if (await Task.Run(() => Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),directory,allowDiagnosticLogs:true)) &&
                         Store.Find(source.Repo) == source && !Modified(metadata.ID))
                         verified[metadata.ID] = (receipt,directory,metadata.Version);
                 }

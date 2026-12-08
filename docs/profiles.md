@@ -74,3 +74,9 @@ Save a named location in **Saved profiles**, then compare it explicitly. The wor
 ## Limits
 
 Profiles do not synchronize Flow's entire configuration, themes, history, credentials, executable files or arbitrary plugin databases. Native catalog availability and plugin package compatibility depend on Flow Launcher and the source. Store versions not in the current catalog are not downloaded from guessed URLs. Unknown/external plugin identities require manual review. A known GitHub binding controls this manager, not Flow's independent native update policy. No automatic bidirectional or unattended sync.
+
+### Restore safeguards
+
+The offline helper reserves the same per-user startup mutex as Flow Launcher 2.1 and later before applying or rolling back settings; it also checks for running Flow processes throughout the transaction. An interrupted restore retains its journal. This prevents a normal same-session Flow launch from reaching application initialization during the guarded writes; it does not prevent other accounts, unrelated programs or manually modified launchers from accessing the files. Do not start Flow until the helper reports completion.
+
+Portable raster icons are checked against bounded format-specific preflight rules and decoded to pixels (all GIF frames) with StbImageSharp. Original approved image bytes are retained. The validation is not a guarantee of decoder behavior in every external application.

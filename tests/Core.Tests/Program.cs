@@ -222,6 +222,15 @@ try
     var gif=Convert.FromBase64String("R0lGODdhAgACAIEAADJklgAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7");
     var bmp=Convert.FromBase64String("Qk1GAAAAAAAAADYAAAAoAAAAAgAAAAIAAAABABgAAAAAABAAAADEDgAAxA4AAAAAAAAAAAAAlmQylmQyAACWZDKWZDIAAA==");
     var iconFixtures=new Dictionary<string,byte[]>{{"test.png",png},{"test.jpg",jpeg},{"test.gif",gif},{"test.bmp",bmp}};
+    foreach(var fixture in iconFixtures)PortableAssets.ValidateIcon(fixture.Key,fixture.Value);
+    byte[] emptyGif=gif.Take(gif.Length-9).Concat(new byte[]{0,0x3b}).ToArray();
+    Reject(()=>PortableAssets.ValidateIcon("bad.gif",emptyGif),"reject empty or truncated GIF raster");
+    byte[] brokenJpeg=jpeg.ToArray();
+    int scan=Enumerable.Range(0,brokenJpeg.Length-1).First(i=>brokenJpeg[i]==0xff&&brokenJpeg[i+1]==0xda);
+    brokenJpeg[scan+1]=0xdb;
+    Reject(()=>PortableAssets.ValidateIcon("bad.jpg",brokenJpeg),"reject JPEG without decodable scan");
+    byte[] undecodableJpeg=[0xff,0xd8,0xff,0xc0,0,11,8,0,1,0,1,1,1,0x00,0,0xff,0xda,0,8,1,1,0,0,63,0,0x7f,0xff,0xd9];
+    Reject(()=>PortableAssets.ValidateIcon("bad.jpg",undecodableJpeg),"structurally plausible JPEG with invalid component sampling fails actual decoder");
     string webRoot=PathFor("Flow.Launcher.Plugin.WebSearch");
     Directory.CreateDirectory(Path.Combine(webRoot,"CustomIcons"));
     var webJson=Encoding.UTF8.GetBytes("{\"SearchSources\":[{\"Title\":\"Test\",\"Url\":\"https://example.com/?q={q}\",\"CustomIcon\":true,\"Icon\":\"test.png\"}]}");
@@ -282,6 +291,19 @@ try
     string requestPath=Path.Combine(stage,"request.json");
     OfflineSettings.WriteJson(requestPath,offline);
     Reject(()=>OfflineSettings.Apply(requestPath,()=>throw new InvalidOperationException("host running")),"offline restore refuses running host");
+    string mutexName="GHPM-restore-test-"+Guid.NewGuid().ToString("N");
+    using(HostStartupLease.Acquire(mutexName,()=>{}))
+    {
+        using var contender=new Mutex(false,mutexName,out bool first);
+        Check(!first,"restore owns the named startup reservation");
+        Reject(()=>HostStartupLease.Acquire(mutexName,()=>{}),"second restore cannot enter guarded interval");
+    }
+    using(var contender=new Mutex(false,mutexName,out bool available))
+        Check(available,"startup reservation is released after restore");
+    int startupChecks=0;
+    Reject(()=>HostStartupLease.Acquire(mutexName,()=>{if(++startupChecks==2)throw new InvalidOperationException("host restarted");}),"host rechecked after acquiring startup reservation");
+    using(var contender=new Mutex(false,mutexName,out bool released))
+        Check(released,"failed startup recheck releases reservation");
     Check(File.ReadAllBytes(targetFile).SequenceEqual(original),"refusal leaves settings untouched");
     File.WriteAllText(targetFile,"{\"value\":3}");
     Reject(()=>OfflineSettings.Apply(requestPath,()=>{}),"offline restore refuses local drift");
@@ -374,10 +396,29 @@ try
     Packages.Normalize(PathFor("empty-dir.zip"),PathFor("empty-dir-out.zip"));
     using (var z = ZipFile.OpenRead(PathFor("empty-dir-out.zip"))) Check(z.GetEntry("data/") != null,"empty folder retained");
     Check(Packages.MatchesDirectory(PathFor("backup-normalized.zip"), installed),"backup payload matches installed files");
+    string diagnosticDir = Path.Combine(installed,"logs");
+    Directory.CreateDirectory(diagnosticDir);
+    File.WriteAllText(Path.Combine(diagnosticDir,"runtime.log"),"diagnostic");
+    Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed) &&
+        Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"only explicit diagnostic-log policy permits extra logs");
+    File.WriteAllBytes(Path.Combine(diagnosticDir,"disguised.log"),new byte[]{0x4d,0x5a,0,0});
+    Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"binary payload disguised as a diagnostic log is rejected");
+    File.Delete(Path.Combine(diagnosticDir,"disguised.log"));
+    File.WriteAllText(Path.Combine(diagnosticDir,"extra.dll"),"unexpected code");
+    Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"extra executable rejected even in logs");
+    Directory.Delete(diagnosticDir,true);
+    File.WriteAllText(Path.Combine(installed,"unexpected.dll"),"extra code");
+    Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"unexpected root executable rejects verification");
+    File.Delete(Path.Combine(installed,"unexpected.dll"));
     File.WriteAllText(Path.Combine(installed,"Test.dll"),"different");
     Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"), installed),"different same-version bytes detected");
     Reject(() => store.Put(bound with { Pending = new Pending("../bad.zip",new string('a',64),"1.0.0",valid.ID,"rollback") }), "reject invalid journal path");
     Reject(() => store.Put(bound with { Pending = new Pending(Guid.NewGuid().ToString("N")+".zip","bad","1.0.0",valid.ID,"rollback") }), "reject invalid journal digest");
+    var updateBackup = new Backup(Guid.NewGuid().ToString("N")+".zip",new string('a',64),"1.0.0",DateTimeOffset.UtcNow);
+    var updatePending = new Pending(Guid.NewGuid().ToString("N")+".zip",new string('b',64),"2.0.0",valid.ID,"update");
+    Reject(()=>store.Put(bound with { Backup=updateBackup,Pending=updatePending }),"forward journal requires prior binding");
+    Reject(()=>store.Put(bound with { Backup=updateBackup,Pending=updatePending with { Prior=new(valid.ID,"Fixture",null,"../unsafe") } }),"forward journal rejects unsafe original directory");
+    Reject(()=>store.Put(bound with { Backup=updateBackup,Pending=updatePending with { Version="1.0.0",Prior=new(valid.ID,"Fixture",null,"Fixture-1.0.0") } }),"forward journal requires genuinely newer version");
     Check(!File.Exists(PathFor("bad-digest.zip")) && !File.Exists(PathFor("bad-size.zip")), "failed downloads do not leave partial files");
     int pages = 0;
     using (var client = new GitHubClient(new FakeHandler(req =>
