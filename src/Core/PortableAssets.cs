@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text.Json;
+using StbImageSharp;
 
 namespace GitHubPluginManager.Core;
 
@@ -30,14 +31,34 @@ public static class PortableAssets
     public static void ValidateIcon(string target,byte[] bytes)
     {
         if(bytes.Length==0||bytes.Length>Profiles.MaxFile)throw new InvalidDataException("Icon exceeds portable size limits.");
+        int frames = 1;
         switch(Path.GetExtension(target).ToLowerInvariant())
         {
             case ".png":ValidatePng(bytes);break;
             case ".jpg":case ".jpeg":ValidateJpeg(bytes);break;
-            case ".gif":ValidateGif(bytes);break;
+            case ".gif":frames=ValidateGif(bytes);break;
             case ".bmp":ValidateBmp(bytes);break;
             default:throw new InvalidDataException("Unsupported portable icon format.");
         }
+        try
+        {
+            if (Path.GetExtension(target).Equals(".gif",StringComparison.OrdinalIgnoreCase))
+            {
+                using var stream = new MemoryStream(bytes,false);
+                int decoded = 0;
+                foreach (var frame in ImageResult.AnimatedGifFramesFromStream(stream,ColorComponents.RedGreenBlueAlpha))
+                {
+                    RequireIcon(ValidDimensions(frame.Width,frame.Height) && frame.Data.Length == (long)frame.Width*frame.Height*4 && ++decoded <= frames);
+                }
+                RequireIcon(decoded == frames);
+            }
+            else
+            {
+                var image = ImageResult.FromMemory(bytes,ColorComponents.RedGreenBlueAlpha);
+                RequireIcon(ValidDimensions(image.Width,image.Height) && image.Data.Length == (long)image.Width*image.Height*4);
+            }
+        }
+        catch (InvalidOperationException ex) { throw new InvalidDataException("Raster icon cannot be decoded.",ex); }
     }
     private static void RequireIcon(bool ok)
     {if(!ok)throw new InvalidDataException("Invalid or unsupported raster icon.");}
@@ -75,7 +96,7 @@ public static class PortableAssets
     }
 
     // GIF: bound canvas and cumulative frame pixels, validate sub-block boundaries.
-    private static void ValidateGif(byte[] b)
+    private static int ValidateGif(byte[] b)
     {
         RequireIcon(b.Length>=14&&(b.AsSpan(0,6).SequenceEqual("GIF87a"u8)||b.AsSpan(0,6).SequenceEqual("GIF89a"u8)));
         int U16(int at)=>BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(at,2));
@@ -89,7 +110,7 @@ public static class PortableAssets
         while(p<b.Length)
         {
             int marker=b[p++];
-            if(marker==0x3b){RequireIcon(frames>0&&p==b.Length);return;}
+            if(marker==0x3b){RequireIcon(frames>0&&p==b.Length);return frames;}
             if(marker==0x21)
             {
                 RequireIcon(p<b.Length);
@@ -100,9 +121,9 @@ public static class PortableAssets
             RequireIcon(marker==0x2c&&p+9<=b.Length);
             int x=U16(p),y=U16(p+2),fw=U16(p+4),fh=U16(p+6),flags=b[p+8];p+=9;
             RequireIcon(ValidDimensions(fw,fh)&&x+fw<=w&&y+fh<=h&&++frames<=128);
-            pixels+=(long)fw*fh;RequireIcon(pixels<=16L*1024*1024);
+            pixels+=(long)w*h;RequireIcon(pixels<=16L*1024*1024);
             if((flags&128)!=0)p+=3*(2<<(flags&7));
-            RequireIcon(p<b.Length&&b[p] is >=2 and <=8);p++;Blocks();
+            RequireIcon(p+1<b.Length&&b[p] is >=2 and <=8&&b[p+1]>0);p++;Blocks();
         }
         throw new InvalidDataException("GIF has no complete trailer.");
     }

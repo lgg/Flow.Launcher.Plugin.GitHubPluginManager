@@ -35,7 +35,11 @@ try
         try{CheckStopped();break;}
         catch(InvalidOperationException) when(DateTime.UtcNow<deadline){Thread.Sleep(500);}
     }
-    var outcome=args.Length==2?OfflineSettings.Rollback(request,CheckStopped):OfflineSettings.Apply(request,CheckStopped);
+    OfflineOutcome outcome;
+    using (HostStartupLease.Acquire(HostStartupLease.FlowMutexName,CheckStopped))
+    {
+        outcome=args.Length==2?OfflineSettings.Rollback(request,CheckStopped):OfflineSettings.Apply(request,CheckStopped);
+    }
     OfflineSettings.WriteJson(Path.Combine(Path.GetDirectoryName(request)!,"outcome.json"),outcome);
     Console.WriteLine(outcome.Status+": "+outcome.Detail);
     Console.WriteLine("You can now open Flow Launcher.");

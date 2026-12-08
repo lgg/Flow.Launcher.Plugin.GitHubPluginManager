@@ -236,7 +236,23 @@ try
     string data = Path.Combine(profile,"Settings","fixture-data.txt");
     File.WriteAllText(data,"preserve");
     var v2 = Publish(repo,"2.0.0",id);
-    Check(await manager.Apply(repo,v2.Release,v2.Asset,false),"forward update");
+    var beforeUpdate=manager.Require(repo);
+    flow.FailUpdate=true;
+    await Reject(()=>manager.Apply(repo,v2.Release,v2.Asset,false),"clean host rejection is reported");
+    Check(manager.Require(repo)==beforeUpdate && manager.Installed(id)?.Version=="1.0.0","clean failure restores the exact source binding");
+    flow.FailUpdate=false;
+    flow.PartialUpdate=true;
+    await Reject(()=>manager.Apply(repo,v2.Release,v2.Asset,false),"partial host update is reported");
+    var pendingUpdate=manager.Require(repo);
+    Check(pendingUpdate.Pending?.Kind=="update" && pendingUpdate.Backup!=null &&
+        File.Exists(Path.Combine(manager.Archives,pendingUpdate.Pending.FileName)),"partial update retains both packages and recovery journal");
+    await Reject(()=>manager.Cancel(repo),"cannot discard partial update with new files");
+    flow.PartialUpdate=false;
+    Directory.Delete(Path.Combine(profile,"Plugins","Fixture-2.0.0"),true);
+    manager=new Manager(context,github);
+    Check(manager.Require(repo).Pending?.Kind=="update","forward update journal survives restart");
+    await manager.Resume(repo);
+    Check(manager.Require(repo).Pending==null && manager.Require(repo).Receipt?.Version=="2.0.0","forward recovery retries native update and finalizes receipt");
     Check(manager.Require(repo).Backup?.Version == "1.0.0","previous version backup");
     Check(File.Exists(Path.Combine(manager.Archives,manager.Require(repo).Backup!.FileName)),"backup ZIP exists");
     flow.Restart();
@@ -557,6 +573,11 @@ try
         Check(updated.Any(result => result.Title.Contains("plugin.zip")) && updated.Any(result => result.Title == "Check again"),
             "update review has a package choice and explicit refresh action");
         flow.ReviewNotification = null;
+        var beforeRevision=manager.Store.Revision;
+        await manager.Configure(reviewRepo,prerelease:true);
+        Check(manager.Store.Revision>beforeRevision &&
+            (await launcher.QueryAsync(updateQuery,default)).Single().Title=="Check GitHub releases",
+            "source mutation invalidates completed launcher results even outside launcher actions");
     }
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
 }
@@ -568,6 +589,8 @@ public class FakeFlow : DispatchProxy
     public string Profile = "";
     public bool Consent = true;
     public bool FailUninstall;
+    public bool FailUpdate;
+    public bool PartialUpdate;
     public TaskCompletionSource<string>? ReviewNotification;
     public List<UserPlugin> Catalog { get; } = [];
     public Dictionary<string,byte[]> StoreDownloads {get;}=new(StringComparer.Ordinal);
@@ -612,6 +635,12 @@ public class FakeFlow : DispatchProxy
             case "UpdatePluginAsync":
                 var old = (PluginMetadata)args[0]!;
                 var plugin = (UserPlugin)args[1]!;
+                if (FailUpdate) return Task.FromResult(false);
+                if (PartialUpdate)
+                {
+                    ZipFile.ExtractToDirectory((string)args[2]!,Path.Combine(Profile,"Plugins",plugin.Name+"-"+plugin.Version));
+                    return Task.FromResult(false);
+                }
                 if (Modified.Contains(old.ID) || Versions.Parse(plugin.Version)! <= Versions.Parse(old.Version)!) return Task.FromResult(false);
                 bool ok = Install(plugin,(string)args[2]!,true);
                 if (ok) Directory.Delete(old.PluginDirectory,true);

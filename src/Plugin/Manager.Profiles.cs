@@ -526,7 +526,7 @@ internal sealed partial class Manager
                     : await AdoptExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token);
                 return completed?ApplyPreferences(entry):"Binding/adoption was declined or no installed match was found.";
             }
-            completed=await Apply(repo,selection.Release,asset,false,false,entry.Id,Versions.Parse(step.ManifestVersion),token);
+            completed=await Apply(repo,selection.Release,asset,false,false,entry.Id,Versions.Parse(step.ManifestVersion),token,allowAdoption:false);
             return completed?"Package staged. Restart Flow Launcher, then review the profile again.":
                 "No installation/update performed; check the package or approval.";
         }

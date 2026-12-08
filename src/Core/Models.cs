@@ -117,7 +117,8 @@ public static class Releases
 }
 
 public sealed record Backup(string FileName, string Sha256, string Version, DateTimeOffset Created);
-public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind);
+public sealed record PriorUpdateBinding(string? PluginId, string? Name, Backup? Backup);
+public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind, PriorUpdateBinding? Prior = null);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,
     bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null, bool Adopted = false, string? ReleaseTag = null);
 public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true);
@@ -127,6 +128,8 @@ public sealed class StateStore
     private readonly object gate = new();
     private readonly string file;
     private State state;
+    private long revision;
+    public long Revision { get { lock (gate) return revision; } }
     public StateStore(string directory)
     {
         Directory.CreateDirectory(directory);
@@ -148,7 +151,11 @@ public sealed class StateStore
             (s.Backup == null || (ValidArchive(s.Backup.FileName, s.Backup.Sha256) && Versions.Parse(s.Backup.Version) != null)) &&
             (s.Receipt == null || (s.PluginId != null && ValidArchive(s.Receipt.FileName, s.Receipt.Sha256) && Versions.Parse(s.Receipt.Version) != null)) &&
             (s.Pending == null || (s.PluginId != null && s.Backup != null && s.PluginId == s.Pending.PluginId && ValidArchive(s.Pending.FileName, s.Pending.Sha256) &&
-                Versions.Parse(s.Pending.Version) != null && s.Pending.Kind is "replace" or "rollback"));
+                Versions.Parse(s.Pending.Version) != null &&
+                (s.Pending.Kind is "replace" or "rollback" && s.Pending.Prior == null ||
+                 s.Pending.Kind == "update" && s.Pending.Prior is { } prior &&
+                 (prior.PluginId == null || prior.PluginId == s.PluginId) &&
+                 (prior.Backup == null || ValidArchive(prior.Backup.FileName,prior.Backup.Sha256) && Versions.Parse(prior.Backup.Version) != null))));
     }
 
     private static bool ValidArchive(string name, string hash) =>
@@ -206,6 +213,7 @@ public sealed class StateStore
             }
             File.Move(temp, file, true);
             state = next;
+            revision++;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

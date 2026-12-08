@@ -217,7 +217,7 @@ internal sealed partial class Manager
     }
 
     // The launcher reports errors in notifications; the workspace needs the actual result.
-    internal async Task RunChecked(Func<Task> action)
+    internal async Task RunChecked(Func<Task> action, bool refreshLabels = true)
     {
         if (Volatile.Read(ref stopped) != 0) throw new InvalidOperationException("Plugin is shutting down.");
         if (!await mutations.WaitAsync(0)) throw new InvalidOperationException("Another operation is in progress.");
@@ -229,9 +229,15 @@ internal sealed partial class Manager
         finally
         {
             mutations.Release();
-            if (Volatile.Read(ref stopped) == 0) await RefreshLabelsSafe();
+            if (refreshLabels && Volatile.Read(ref stopped) == 0) await RefreshLabelsSafe();
         }
     }
+
+    internal Task TrackForReview(string repo) => Task.Run(() => RunChecked(() =>
+    {
+        if (Store.Find(repo) == null) Store.Put(new Source(repo));
+        return Task.CompletedTask;
+    },refreshLabels:false));
 
     internal Task Add(string repo)
     {
@@ -353,7 +359,7 @@ internal sealed partial class Manager
         if (!string.Equals(existing.ID,manifest.ID,StringComparison.Ordinal))
             throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
         bool matches = manifest.Version == existing.Version &&
-            await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory));
+            await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true));
         if (IsManaged(existing,source) || source.Adopted && !matches)
         {
             api.ShowMsg("Already managed",existing.Name + " " + existing.Version + " · current files unchanged. Use Replace explicitly to switch to an equal/older build.");
@@ -371,7 +377,7 @@ internal sealed partial class Manager
         if (fresh == null || fresh.Version != existing.Version || fresh.PluginDirectory != existing.PluginDirectory || Modified(existing.ID))
             throw new InvalidOperationException("Installed plugin changed. Restart or scan again.");
         EnsureUserPlugin(fresh);
-        if (matches && !await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory)))
+        if (matches && !await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true)))
             throw new InvalidOperationException("Installed files changed during verification. Try again.");
         var receipt = matches ? MakeReceipt(normalized,manifest) : source.Receipt;
         Store.Put(source with { PluginId = manifest.ID, Name = existing.Name, Adopted = true, Receipt = receipt });
@@ -380,7 +386,7 @@ internal sealed partial class Manager
         return (true,matches);
     }
 
-    internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true, string? expectedId = null, Version? expectedVersion = null, CancellationToken cancellationToken = default)
+    internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true, string? expectedId = null, Version? expectedVersion = null, CancellationToken cancellationToken = default, bool allowAdoption = true)
     {
         var source = Require(repo);
         ValidateReleaseAsset(source,release,asset);
@@ -423,7 +429,7 @@ internal sealed partial class Manager
                 {
                     if (existing.ID == ownId) throw new InvalidOperationException("Replacing the manager itself with an equal/older build is not supported.");
                     if (packageVersion > installedVersion) throw new InvalidOperationException("Use update for a newer version; replace is for equal/older fork versions.");
-                    if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory)))
+                    if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory,allowDiagnosticLogs:true)))
                     {
                         // Exact same-version replacement is unnecessary: verify and adopt instead.
                         var adopted = await AdoptPackage(source,manifest,existing,normalized);
@@ -441,8 +447,7 @@ internal sealed partial class Manager
                 }
                 if (packageVersion <= installedVersion)
                 {
-                    // Background/batch update must never turn a stale tag into implicit adoption.
-                    if (!notify) return false;
+                    if (!allowAdoption) return false;
                     var adopted = await AdoptPackage(source,manifest,existing,normalized);
                     if (adopted.Retain) normalized = "";
                     return false; // No binary change and no restart needed.
@@ -450,13 +455,16 @@ internal sealed partial class Manager
 
                 EnsureDestinationAvailable(manifest);
                 var backupForUpdate = await MakeBackup(existing);
-                // Persist the source binding and rollback archive before asking Flow to modify files.
-                Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backupForUpdate });
-                if (!await api.UpdatePluginAsync(existing, ToUserPlugin(manifest, repo, normalized), normalized))
-                    throw new InvalidOperationException("Flow rejected the update. The previous backup is retained; inspect the installed version.");
-                Store.Put(Require(repo) with { Receipt = MakeReceipt(normalized, manifest) });
+                timeout.Token.ThrowIfCancellationRequested();
+                var journal = ToPending(normalized,manifest,"update") with
+                {
+                    Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup)
+                };
+                var staged = source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backupForUpdate, Pending = journal };
+                Store.Put(staged);
+                string package = normalized;
                 normalized = "";
-                if (notify) RestartNotice("Update ready", manifest.Name + " " + manifest.Version);
+                await CompleteForwardUpdate(staged,existing,manifest,package,notify);
             }
             else
             {
@@ -496,7 +504,7 @@ internal sealed partial class Manager
                     Versions.Parse(selected.Release.Tag, true) is not { } target ||
                     Versions.Parse(existing.Version) is not { } current || target <= current)
                 { skipped++; continue; }
-                if (await Apply(source.Repo, selected.Release, selected.Assets[0], false, false)) completed++;
+                if (await Apply(source.Repo, selected.Release, selected.Assets[0], false, false,allowAdoption:false)) completed++;
                 else skipped++;
             }
             catch (Exception ex)
@@ -509,6 +517,78 @@ internal sealed partial class Manager
         if (errors.Count > 0) message += " First error: " + errors[0];
         if (completed > 0) RestartNotice("Batch update finished", message);
         else api.ShowMsg("Batch update finished", message);
+    }
+
+    private static Source BeforeForwardUpdate(Source staged)
+    {
+        var prior = staged.Pending?.Prior ?? throw new InvalidOperationException("Missing original update binding.");
+        return staged with { PluginId = prior.PluginId, Name = prior.Name, Backup = prior.Backup, Pending = null };
+    }
+
+    private async Task<bool> IsOriginalUpdateIntact(Source staged, PluginMetadata existing, Manifest target)
+    {
+        if (Modified(existing.ID) || Directory.Exists(Destination(target)) || File.Exists(Destination(target))) return false;
+        if (staged.Backup is not { } backup || existing.Version != backup.Version) return false;
+        var archive = VerifiedArchive(backup.FileName,backup.Sha256);
+        return await Task.Run(() => Packages.MatchesDirectory(archive,existing.PluginDirectory));
+    }
+
+    private async Task CompleteForwardUpdate(Source staged,PluginMetadata existing,Manifest manifest,string package,bool notify)
+    {
+        // Flow installs the new directory before removing the old one; false is not proof of no mutation.
+        try
+        {
+            if (!await api.UpdatePluginAsync(existing,ToUserPlugin(manifest,staged.Repo,package),package))
+                throw new InvalidOperationException("Flow rejected the update.");
+        }
+        catch (Exception ex)
+        {
+            bool unchanged = false;
+            try { unchanged = await IsOriginalUpdateIntact(staged,existing,manifest); }
+            catch (Exception checkError) { api.LogWarn(nameof(Manager),"Cannot prove unchanged update state: " + checkError.GetType().Name); }
+            if (unchanged)
+            {
+                Store.Put(BeforeForwardUpdate(staged));
+                throw new InvalidOperationException("Flow rejected the update without changing the installed package. The original source binding was restored; backup retained: " + staged.Backup!.FileName,ex);
+            }
+            throw new InvalidOperationException("Flow may have partially applied the update. Both packages and the recovery journal are retained. Restart and run ghpm resume " + staged.Repo + ".",ex);
+        }
+        Store.Put(staged with { Pending = null, Receipt = ReplacementReceipt(staged.Pending!) });
+        if (notify) RestartNotice("Update ready",manifest.Name + " " + manifest.Version);
+    }
+
+    private async Task ResumeForwardUpdate(Source source,PluginMetadata? installed,string input)
+    {
+        var pending = source.Pending!;
+        string normalized = NewArchive();
+        try
+        {
+            var manifest = await Task.Run(() => Packages.Normalize(input,normalized));
+            ValidateIdentity(source,manifest);
+            if (manifest.ID != pending.PluginId || manifest.Version != pending.Version)
+                throw new InvalidDataException("Pending update package identity has changed.");
+            if (installed != null)
+            {
+                EnsureUserPlugin(installed);
+                if (installed.Version == pending.Version &&
+                    await Task.Run(() => Packages.MatchesDirectory(input,installed.PluginDirectory,allowDiagnosticLogs:true)))
+                {
+                    Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
+                    api.ShowMsg("Recovery complete","The updated package is installed and verified.");
+                    return;
+                }
+                if (!await IsOriginalUpdateIntact(source,installed,manifest))
+                    throw new InvalidOperationException("The update left conflicting or changed files. Inspect the old and new plugin directories; no files were removed. Both saved packages remain available.");
+                await CompleteForwardUpdate(source,installed,manifest,input,true);
+                return;
+            }
+            EnsureDestinationAvailable(manifest);
+            if (!api.InstallPlugin(ToUserPlugin(manifest,source.Repo,input),input))
+                throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
+            Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
+            RestartNotice("Update recovered",manifest.Name + " " + manifest.Version);
+        }
+        finally { DeleteTemporary(normalized); }
     }
 
     internal async Task Rollback(string repo)
@@ -544,10 +624,15 @@ internal sealed partial class Manager
     internal async Task Resume(string repo)
     {
         var source = Require(repo);
-        var pending = source.Pending ?? throw new InvalidOperationException("No pending replacement or rollback.");
+        var pending = source.Pending ?? throw new InvalidOperationException("No pending update, replacement or rollback.");
         var installed = Installed(pending.PluginId);
         if (Modified(pending.PluginId)) throw new InvalidOperationException("Restart Flow Launcher before resuming.");
         var input = VerifiedArchive(pending.FileName, pending.Sha256);
+        if (pending.Kind == "update")
+        {
+            await ResumeForwardUpdate(source,installed,input);
+            return;
+        }
         if (installed != null)
         {
             EnsureUserPlugin(installed);
@@ -604,6 +689,14 @@ internal sealed partial class Manager
                 "Recover original plugin", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
             EnsureDestinationAvailable(manifest);
+            if (source.Pending.Kind == "update")
+            {
+                if (!api.InstallPlugin(ToUserPlugin(manifest,repo,normalized),normalized))
+                    throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
+                Store.Put(BeforeForwardUpdate(source));
+                RestartNotice("Original package restored",manifest.Name + " " + manifest.Version);
+                return;
+            }
             Store.Put(source with { Pending = ToPending(normalized, manifest, "rollback") });
             string saved = normalized;
             normalized = "";
@@ -615,15 +708,27 @@ internal sealed partial class Manager
         finally { DeleteTemporary(normalized); }
     }
 
-    internal Task Cancel(string repo)
+    internal async Task Cancel(string repo)
     {
         var source = Require(repo);
         if (source.Pending == null) throw new InvalidOperationException("No pending operation.");
-        if (Installed(source.PluginId) == null || Modified(source.PluginId))
+        var installed = Installed(source.PluginId);
+        if (installed == null || Modified(source.PluginId))
             throw new InvalidOperationException("Cannot cancel while the original plugin is absent or awaiting restart. Resume instead.");
-        Store.Put(source with { Pending = null });
+        if (source.Pending.Kind == "update")
+        {
+            string normalized = NewArchive();
+            try
+            {
+                var manifest = await Task.Run(() => Packages.Normalize(VerifiedArchive(source.Pending.FileName,source.Pending.Sha256),normalized));
+                if (!await IsOriginalUpdateIntact(source,installed,manifest))
+                    throw new InvalidOperationException("Cannot cancel: the original package is not intact or new files are present. Resume or resolve the conflicting installation first.");
+                Store.Put(BeforeForwardUpdate(source));
+            }
+            finally { DeleteTemporary(normalized); }
+        }
+        else Store.Put(source with { Pending = null });
         api.ShowMsg("Pending operation cleared", "All backup and pending ZIP archives were kept.");
-        return Task.CompletedTask;
     }
 
     private void ValidateIdentity(Source source, Manifest manifest)
@@ -637,6 +742,8 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Plugin ID is already bound to another source.");
     }
 
+    private string Destination(Manifest manifest) => Path.Combine(pluginRoot,manifest.Name + "-" + manifest.Version);
+
     private void EnsureDestinationAvailable(Manifest manifest)
     {
         if (!Directory.Exists(pluginRoot) || (File.GetAttributes(pluginRoot) & FileAttributes.ReparsePoint) != 0)
@@ -644,7 +751,7 @@ internal sealed partial class Manager
         string name = manifest.Name + "-" + manifest.Version;
         if (!Packages.SafeComponent(manifest.Name) || name.Length > 240)
             throw new InvalidDataException("Unsafe target plugin folder name.");
-        string target = Path.Combine(pluginRoot, name);
+        string target = Destination(manifest);
         if (Directory.Exists(target) || File.Exists(target))
             throw new InvalidOperationException("Target plugin folder already exists. Restart Flow or resolve the leftover directory before installing: " + target);
     }
