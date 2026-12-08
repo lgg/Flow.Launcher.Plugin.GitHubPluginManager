@@ -54,7 +54,7 @@
    <TabItem Header="Export">
     <Grid Margin="12">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <TextBlock Text="Select installed plugins and tracked sources. Only explicitly selected JSON settings files are included; review any sensitive or machine-specific values before sharing." TextWrapping="Wrap"/>
+     <TextBlock Text="Settings are discovered automatically. Choose which plugins and settings files to include; nothing is selected for settings export until you approve it." TextWrapping="Wrap"/>
      <DockPanel Grid.Row="1" Margin="0,8,0,8">
       <Button DockPanel.Dock="Right" Content="Read current setup" Click="ExportRefresh_Click"/>
       <TextBox x:Name="ExportName" Text="Flow Launcher setup" AutomationProperties.Name="Profile name"/>
@@ -64,17 +64,24 @@
        <DataGridCheckBoxColumn Header="Include" Binding="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" Width="65"/>
        <DataGridTextColumn Header="Plugin" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
        <DataGridTextColumn Header="Source" Binding="{Binding Source}" IsReadOnly="True" Width="100"/>
-       <DataGridTextColumn Header="Settings" Binding="{Binding SettingsSummary}" IsReadOnly="True" Width="2*"/>
+       <DataGridTextColumn Header="Settings" Binding="{Binding SettingsSummary}" IsReadOnly="True" Width="2*">
+        <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="ToolTip" Value="{Binding SettingsDetail}"/></Style></DataGridTextColumn.ElementStyle>
+       </DataGridTextColumn>
       </DataGrid.Columns>
      </DataGrid>
-     <WrapPanel Grid.Row="3" Margin="0,10,0,0">
-      <Button Content="Include settings files…" Click="SettingsFiles_Click"/>
-      <Button Content="Preview selected files…" Click="PreviewExportSettings_Click"/>
-      <Button Content="Use custom adapter" Click="CustomSettings_Click"/>
-      <Button Content="Clear selected settings" Click="ClearSettings_Click"/>
-      <Button Content="Save profile…" Click="Export_Click"/>
-     </WrapPanel>
-     <TextBlock Grid.Row="4" Margin="0,10,0,0" Text="Export JSON for plugins only, or ZIP for a portable bundle with settings. Tokens, archives and manager internals are excluded." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}"/>
+     <StackPanel Grid.Row="3" Margin="0,10,0,0">
+      <TextBlock Text="{Binding SelectedItem.SettingsDetail,ElementName=ExportRows}" TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,8"/>
+      <WrapPanel>
+       <Button Content="Include all available settings" Click="IncludeAllSettings_Click"/>
+       <Button Content="Choose settings files…" Click="SettingsFiles_Click"/>
+       <Button Content="Open settings folder" Click="OpenSettingsFolder_Click"/>
+       <Button Content="Preview selected files…" Click="PreviewExportSettings_Click"/>
+       <Button Content="Clear selected settings" Click="ClearSettings_Click"/>
+       <Button Content="Clear all settings" Click="ClearAllSettings_Click"/>
+       <Button Content="Save profile…" Click="Export_Click"/>
+      </WrapPanel>
+     </StackPanel>
+     <TextBlock Grid.Row="4" Margin="0,10,0,0" Text="JSON exports plugins and preferences; ZIP includes selected settings. Known adapters are detected automatically. Credentials, history, caches and unsupported files are excluded." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}"/>
     </Grid>
    </TabItem>
    <TabItem Header="Saved profiles">

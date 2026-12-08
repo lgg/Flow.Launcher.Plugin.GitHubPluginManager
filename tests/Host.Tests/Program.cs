@@ -266,6 +266,9 @@ try
             Check(inventory.FindName("Rows") != null && inventory.FindName("Advanced") != null &&
                 inventory.FindName("UpdatesFilter") != null && inventory.FindName("TrackedFilter") != null && inventory.FindName("ManagedFilter") != null && inventory.FindName("AdoptButton") != null,"compiled inventory contains list, tracking, managed, adoption, updates and advanced controls");
             var profilesPanel=new ProfilesPanel(manager,api);
+            var selectionWindow=new SettingsSelectionWindow("Fixture",new SettingsScan(null,[new("Settings.json",10,new string('a',64),false,null),new("History.json",0,null,false,"Restricted")]),[]);
+            Check(selectionWindow.FindName("FileRows")!=null&&selectionWindow.Chosen.Length==0,"settings discovery file picker construction");
+            selectionWindow.Close();
             Check(profilesPanel.FindName("PlanRows")!=null&&profilesPanel.FindName("ExportRows")!=null&&profilesPanel.FindName("SavedRows")!=null,"profile workspace XAML");
             var window = new ManagerWindow(manager,api);
             Check(window.FindName("ProfilesTab")!=null&&window.FindName("ProfilesHost")!=null,"profile workspace navigation");

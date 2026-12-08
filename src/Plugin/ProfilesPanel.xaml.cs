@@ -17,7 +17,7 @@ public partial class ProfilesPanel : UserControl
     private readonly IPublicAPI api;
     private readonly ObservableCollection<PlanRow> plan=[];
     private readonly ObservableCollection<ExportRow> export=[];
-    private readonly Dictionary<string,byte[]> files=new(StringComparer.OrdinalIgnoreCase);
+    private bool exportScanned;
     private LoadedProfile? loaded;
     private string? loadedLocation;
     private CancellationTokenSource? active;
@@ -189,33 +189,95 @@ public partial class ProfilesPanel : UserControl
     private void ExportRefresh_Click(object sender,RoutedEventArgs e)=>Run(ReadExport);
     private async Task ReadExport(CancellationToken token)
     {
-        export.Clear(); files.Clear();
         var profile=await manager.ExportProfileAsync(token);
-        foreach(var entry in profile.Plugins) export.Add(new ExportRow(entry));
-        Status.Text=export.Count+" entries available for export.";
-    }
-    private void SettingsFiles_Click(object sender,RoutedEventArgs e)=>Run(async token=>
-    {
-        if(ExportRows.SelectedItem is not ExportRow row || row.Plugin.Id==null) throw new InvalidOperationException("Select an installed plugin.");
-        var root=manager.ProfileSettingsDirectory(row.Plugin.Id) ?? throw new InvalidOperationException("No supported settings directory for this plugin.");
-        var dialog=new OpenFileDialog { InitialDirectory=root, Filter="JSON settings (*.json)|*.json", Multiselect=true,CheckFileExists=true };
-        if(dialog.ShowDialog()!=true) return;
-        foreach(var path in dialog.FileNames)
+        var previous=export.ToDictionary(row=>row.Plugin.Key,StringComparer.OrdinalIgnoreCase);
+        exportScanned=false;
+        export.Clear();
+        foreach(var entry in profile.Plugins)
         {
-            var (setting,bytes)=await manager.ReadExportSetting(row.Plugin,path,token);
-            row.Settings.RemoveAll(x=>x.Target.Equals(setting.Target,StringComparison.OrdinalIgnoreCase));
-            row.Settings.Add(setting);files[setting.Path]=bytes;
+            var row=new ExportRow(entry);
+            if(previous.TryGetValue(entry.Key,out var old))row.Selected=old.Selected;
+            export.Add(row);
         }
-        row.Mode="settings";row.Refresh();Status.Text="Settings selected. Review the files for device-specific paths and sensitive content.";
-    });
-    private void PreviewExportSettings_Click(object sender,RoutedEventArgs e)
-    {
-        if(ExportRows.SelectedItem is not ExportRow row||row.Settings.Count==0){Status.Text="Select settings files first.";return;}
-        var document=new System.Text.StringBuilder();
-        foreach(var setting in row.Settings)
+        int index=0,removed=0;
+        foreach(var row in export)
         {
+            token.ThrowIfCancellationRequested();
+            Status.Text=$"Scanning settings {++index}/{export.Count} · {row.Name}";
+            row.SetScan(await manager.DiscoverProfileSettings(row.Plugin,token));
+            if(previous.TryGetValue(row.Plugin.Key,out var old))
+            {
+                var oldFiles=old.Settings.ToArray();
+                var unchanged=row.Scan!.Files.Where(c=>c.Allowed&&oldFiles.Any(s=>s.Target==c.Target&&s.Sha256==c.Sha256)).ToArray();
+                row.SetSelection(unchanged);
+                removed+=oldFiles.Length-unchanged.Length;
+            }
+        }
+        exportScanned=true;
+        Status.Text=$"{export.Count} entries · {export.Sum(r=>r.Scan?.Available??0)} available settings files · {export.Sum(r=>r.Scan?.Blocked??0)} restricted."+
+            (removed>0?$" {removed} changed or missing selections cleared.":"");
+    }
+    private void CommitExportSelection()
+    {
+        ExportRows.CommitEdit(DataGridEditingUnit.Cell,true);
+        ExportRows.CommitEdit(DataGridEditingUnit.Row,true);
+    }
+    private void IncludeAllSettings_Click(object sender,RoutedEventArgs e)
+    {
+        try
+        {
+            CommitExportSelection();
+            if(!exportScanned)throw new InvalidOperationException("Complete the settings scan first.");
+            var rows=export.Where(r=>r.Selected).ToArray();
+            if(rows.Length==0)throw new InvalidOperationException("Select plugins to export first.");
+            var choices=rows.Select(r=>(Row:r,Files:r.Scan?.Files.Where(f=>f.Allowed).ToArray()??[])).ToArray();
+            if(choices.Any(c=>c.Files.Length>SettingsDiscovery.MaxSelectedPerPlugin))
+                throw new InvalidOperationException("Some plugins exceed 30 portable settings files. Choose individual files for those plugins.");
+            if(choices.SelectMany(c=>c.Files).Sum(f=>f.Size)>Profiles.MaxTotal-Profiles.MaxJson)
+                throw new InvalidOperationException("The selected settings exceed the portable bundle size budget. Choose individual files or fewer plugins.");
+            int count=choices.Sum(c=>c.Files.Length);
+            if(count==0){Status.Text="No available settings for included plugins.";return;}
+            if(api.ShowMsgBox($"Include {count} available JSON settings files from {choices.Count(c=>c.Files.Length>0)} included plugins? Restricted files are skipped. Inspect sensitive values and device-specific paths before sharing.",
+                "Include available settings",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            foreach(var choice in choices)choice.Row.SetSelection(choice.Files);
+            Status.Text=$"Included {count} settings files for selected plugins. Known adapters were detected automatically."+
+                (choices.Any(c=>c.Row.Scan?.Problem!=null)?" Some scans were incomplete; inspect their diagnostics.":"");
+        }
+        catch(Exception ex){Status.Text=ex.Message;}
+    }
+    private void SettingsFiles_Click(object sender,RoutedEventArgs e)
+    {
+        try
+        {
+            if(ExportRows.SelectedItem is not ExportRow row||row.Scan==null)
+                throw new InvalidOperationException("Select a scanned plugin.");
+            var dialog=new SettingsSelectionWindow(row.Name,row.Scan,row.Settings){Owner=Window.GetWindow(this)};
+            if(dialog.ShowDialog()!=true)return;
+            row.SetSelection(dialog.Chosen);
+            Status.Text=$"{row.Name}: {row.SettingsSummary}";
+        }
+        catch(Exception ex){Status.Text=ex.Message;}
+    }
+    private void OpenSettingsFolder_Click(object sender,RoutedEventArgs e)
+    {
+        try
+        {
+            if(ExportRows.SelectedItem is not ExportRow row||row.Plugin.Id==null)
+                throw new InvalidOperationException("Select an installed plugin.");
+            var root=manager.ProfileSettingsDirectory(row.Plugin.Id);
+            if(root==null||!Directory.Exists(root))throw new InvalidOperationException("No accessible settings folder for this plugin.");
+            using var process=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(root){UseShellExecute=true});
+        }
+        catch(Exception ex){Status.Text=ex.Message;}
+    }
+    private void PreviewExportSettings_Click(object sender,RoutedEventArgs e)=>Run(async token=>
+    {
+        if(ExportRows.SelectedItem is not ExportRow row||row.Settings.Length==0){Status.Text="Choose settings files first.";return;}
+        var document=new System.Text.StringBuilder();
+        foreach(var candidate in row.Settings)
+        {
+            var (setting,bytes)=await manager.ReadDiscoveredSetting(row.Plugin,candidate,token);
             document.AppendLine(setting.Target);
-            var bytes=files[setting.Path];
             const int limit=128*1024;
             document.AppendLine(System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0,Math.Min(limit,bytes.Length))));
             if(bytes.Length>limit)document.AppendLine("[Preview truncated; review the original file before sharing.]");
@@ -227,29 +289,38 @@ public partial class ProfilesPanel : UserControl
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
                 FontFamily=new System.Windows.Media.FontFamily("Consolas"),Margin=new Thickness(10)}};
         viewer.ShowDialog();
-    }
-    private void CustomSettings_Click(object sender,RoutedEventArgs e)
-    {
-        if(ExportRows.SelectedItem is not ExportRow row||row.Settings.Count==0){Status.Text="Select settings files first.";return;}
-        try
-        {
-            var entry=row.Plugin with{SettingsMode="custom"};
-            foreach(var setting in row.Settings)SettingsAdapters.Validate(entry,setting,files[setting.Path]);
-            row.Mode="custom";row.Refresh();Status.Text="Custom adapter selected. Review paths, monitor assignments and commands.";
-        }
-        catch(Exception ex){Status.Text=ex.Message;}
-    }
+    });
     private void ClearSettings_Click(object sender,RoutedEventArgs e)
     {
-        if(ExportRows.SelectedItem is ExportRow row) {row.Settings.Clear();row.Mode="none";row.Refresh();}
+        if(ExportRows.SelectedItem is ExportRow row)row.SetSelection([]);
+    }
+    private void ClearAllSettings_Click(object sender,RoutedEventArgs e)
+    {
+        foreach(var row in export)row.SetSelection([]);
+        Status.Text="Settings selections cleared. Plugin selections unchanged.";
     }
     private void Export_Click(object sender,RoutedEventArgs e)=>Run(async token=>
     {
-        ExportRows.CommitEdit(DataGridEditingUnit.Cell,true); ExportRows.CommitEdit(DataGridEditingUnit.Row,true);
-        var selected=export.Where(x=>x.Selected).Select(x=>x.Plugin with { Settings=x.Settings.Count==0?null:x.Settings.ToArray(),SettingsMode=x.Settings.Count==0?null:x.Mode }).ToArray();
-        if(selected.Length==0) throw new InvalidOperationException("Choose entries to export.");
-        var contents=selected.SelectMany(x=>x.Settings??[]).ToDictionary(x=>x.Path,x=>files[x.Path],StringComparer.OrdinalIgnoreCase);
-        var bundle=new LoadedProfile(new PortableProfile(1,ExportName.Text.Trim(),selected),contents,"local export");
+        CommitExportSelection();
+        var rows=export.Where(x=>x.Selected).ToArray();
+        if(rows.Length==0)throw new InvalidOperationException("Choose entries to export.");
+        if(rows.SelectMany(r=>r.Settings).Sum(f=>f.Size)>Profiles.MaxTotal-Profiles.MaxJson)
+            throw new InvalidOperationException("Selected settings exceed the portable bundle size budget.");
+        var selected=new List<ProfilePlugin>();
+        var contents=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach(var row in rows)
+        {
+            var references=new List<ProfileSettings>();
+            foreach(var candidate in row.Settings)
+            {
+                token.ThrowIfCancellationRequested();
+                var (setting,bytes)=await manager.ReadDiscoveredSetting(row.Plugin,candidate,token);
+                references.Add(setting);contents.Add(setting.Path,bytes);
+            }
+            selected.Add(row.Plugin with{Settings=references.Count==0?null:references.ToArray(),
+                SettingsMode=references.Count==0?null:SettingsDiscovery.Mode(row.Settings)});
+        }
+        var bundle=new LoadedProfile(new PortableProfile(1,ExportName.Text.Trim(),selected.ToArray()),contents,"local export");
         var dialog=new SaveFileDialog { Filter=contents.Count==0?"Profile JSON (*.json)|*.json|Profile ZIP (*.zip)|*.zip":"Portable ZIP (*.zip)|*.zip",
             FileName="flow-profile",DefaultExt=contents.Count==0?".json":".zip",AddExtension=true };
         if(dialog.ShowDialog()!=true) return;
@@ -258,7 +329,7 @@ public partial class ProfilesPanel : UserControl
             "Confirm portable settings export",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)
             return;
         await Task.Run(()=>Profiles.Export(dialog.FileName,bundle),token);
-        Status.Text="Exported "+selected.Length+" entries to "+dialog.FileName;
+        Status.Text=$"Exported {selected.Count} entries and {contents.Count} settings files to {dialog.FileName}";
     });
     private void RefreshSaved()=>SavedRows.ItemsSource=manager.SavedProfiles();
     private void Saved_Changed(object sender,SelectionChangedEventArgs e)
@@ -296,10 +367,26 @@ public partial class ProfilesPanel : UserControl
         public bool Selected{get;set;}=true;
         public string Name=>Plugin.Name;
         public string Source=>Plugin.Source;
-        public List<ProfileSettings> Settings{get;}=[];
-        public string Mode{get;set;}="none";
-        public string SettingsSummary=>Settings.Count==0?"None":Mode+" · "+string.Join(", ",Settings.Select(x=>x.Target));
+        public SettingsScan? Scan{get;private set;}
+        public SettingsCandidate[] Settings{get;private set;}=[];
+        public string SettingsSummary=>Scan==null?"Not scanned":Scan.Summary(Settings.Length)+
+            (SettingsDiscovery.Mode(Settings)=="custom"?" · custom adapter":"");
+        public string SettingsDetail=>Scan==null?"Settings not scanned.":string.Join(" · ",
+            new[]{Scan.Directory,Scan.Problem,Scan.Available>0?$"{Scan.Available} available, {Settings.Length} included, {Scan.Blocked} restricted":Scan.Summary(0)}
+            .Where(s=>!string.IsNullOrWhiteSpace(s)));
         public event PropertyChangedEventHandler? PropertyChanged;
-        internal void Refresh()=>PropertyChanged?.Invoke(this,new(nameof(SettingsSummary)));
+        internal void SetScan(SettingsScan scan){Scan=scan;Refresh();}
+        internal void SetSelection(IEnumerable<SettingsCandidate> selected)
+        {
+            var values=selected.ToArray();
+            if(values.Length>SettingsDiscovery.MaxSelectedPerPlugin||values.Any(f=>!f.Allowed||Scan==null||!Scan.Files.Contains(f)))
+                throw new InvalidOperationException("Invalid settings selection.");
+            Settings=values;Refresh();
+        }
+        private void Refresh()
+        {
+            PropertyChanged?.Invoke(this,new(nameof(SettingsSummary)));
+            PropertyChanged?.Invoke(this,new(nameof(SettingsDetail)));
+        }
     }
 }
