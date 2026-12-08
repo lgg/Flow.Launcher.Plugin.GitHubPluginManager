@@ -40,7 +40,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            if (tail.Length > 0 && command is not ("list" or "installed" or "forks" or "untracked" or "asset" or "prerelease"))
+            if (tail.Length > 0 && command is not ("list" or "installed" or "forks" or "untracked" or "asset" or "prerelease" or "version"))
                 return [Info("Unexpected arguments", "Type ghpm help to see the command syntax.")];
             if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui"))
                 return [Info("Unexpected arguments", "This command does not accept a repository.")];
@@ -120,6 +120,13 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                         return [Navigate(keyword, "Enable prereleases", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " on"),
                                 Navigate(keyword, "Stable releases only", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " off")];
                     return [Run("Set prerelease " + tail, prereleaseSource.Repo, () => manager.Configure(prereleaseSource.Repo, prerelease: tail == "on"))];
+                case "version":
+                    if (arg.Length == 0) return SourcePicker(keyword,command);
+                    var versionSource=manager.Require(Repositories.Parse(arg));
+                    if(tail.Length==0)return [Info("Release policy for "+versionSource.Repo,"Current: "+(versionSource.ReleaseTag??"latest")+" · ghpm version owner/repo latest or TAG")];
+                    string? releaseTag=tail.Equals("latest",StringComparison.OrdinalIgnoreCase)?null:tail;
+                    if(!Releases.ValidTag(releaseTag))throw new FormatException("Invalid release tag.");
+                    return [Run("Save release policy",releaseTag??"latest",()=>manager.Configure(versionSource.Repo,releaseTag:releaseTag,changeTag:true))];
                 case "asset":
                     if (arg.Length == 0) return SourcePicker(keyword, command);
                     var assetSource = manager.Require(Repositories.Parse(arg));
@@ -177,6 +184,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             ("recover ", "Recover original backup", "Restore the original package if a pending operation cannot finish."),
             ("prerelease ", "Prerelease channel", "Enable or disable prereleases per repository."),
             ("asset ", "Asset filter", "Select release ZIPs by a bounded regular expression."),
+            ("version ", "Release policy", "Pin a GitHub release tag or return to latest."),
             ("remove ", "Untrack repository", "Keep installed files and backups."),
             ("watch", "Release notifications", "Optional automatic checks; never auto-install."),
             ("backups", "Backup archives", "Open the saved ZIP folder."),
@@ -232,7 +240,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             {
                 var state = manager.DescribeSource(source,local);
                 string title = "[" + state.Status + "] " + state.Name;
-                string detail = state.Detail + " · " + source.Repo + (source.Prerelease ? " · prereleases" : " · stable");
+                string detail = state.Detail + " · " + source.Repo + (source.Prerelease ? " · prereleases" : " · stable") + (source.ReleaseTag!=null?" · pinned "+source.ReleaseTag:"");
                 if (!title.Contains(filter,StringComparison.OrdinalIgnoreCase) && !detail.Contains(filter,StringComparison.OrdinalIgnoreCase)) continue;
                 string action = state.Action == "restart" ? "restart" : state.Action + " " + source.Repo;
                 results.Add(Navigate(keyword,title,detail,action,state.Priority));
@@ -375,6 +383,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             if (source.Backup != null) results.Add(Navigate(keyword, "Rollback", "Saved version " + source.Backup.Version, "rollback " + repo));
             results.Add(Navigate(keyword, "Prerelease channel", source.Prerelease ? "Enabled" : "Stable only", "prerelease " + repo));
             results.Add(Navigate(keyword, "Asset filter", source.AssetPattern ?? "All compatible ZIPs", "asset " + repo + " "));
+            if(repo!=Manager.SelfRepo)results.Add(Navigate(keyword,"Release policy",source.ReleaseTag??"Latest compatible","version "+repo+" "));
             if (repo != Manager.SelfRepo) results.Add(Navigate(keyword, "Untrack repository", "Do not uninstall", "remove " + repo));
         }
         return results;

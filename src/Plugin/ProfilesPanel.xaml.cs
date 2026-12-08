@@ -35,9 +35,10 @@ public partial class ProfilesPanel : UserControl
     {
         if(active!=null) return;
         Views.SelectedIndex=view=="export"?1:view=="saved"?2:0;
-        if(view=="export") Run(async _=> { ReadExport(); await Task.CompletedTask; });
+        if(view=="export") Run(ReadExport);
         if(view=="resume") Run(Resume);
-        if(view=="check" && loaded!=null) Run(Compare);
+        if(view=="check" && loadedLocation!=null){Location.Text=loadedLocation;Run(Load);}
+        else if(view=="check"&&loaded!=null)Run(Compare);
     }
     private async void Run(Func<CancellationToken,Task> work)
     {
@@ -162,11 +163,12 @@ public partial class ProfilesPanel : UserControl
         if(api.ShowMsgBox("Restart Flow Launcher to load staged plugins?","Restart",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
             await manager.RunChecked(manager.Restart);
     });
-    private void ExportRefresh_Click(object sender,RoutedEventArgs e)=>Run(async _=>{ReadExport();await Task.CompletedTask;});
-    private void ReadExport()
+    private void ExportRefresh_Click(object sender,RoutedEventArgs e)=>Run(ReadExport);
+    private async Task ReadExport(CancellationToken token)
     {
         export.Clear(); files.Clear();
-        foreach(var entry in manager.ExportProfile().Plugins) export.Add(new ExportRow(entry));
+        var profile=await manager.ExportProfileAsync(token);
+        foreach(var entry in profile.Plugins) export.Add(new ExportRow(entry));
         Status.Text=export.Count+" entries available for export.";
     }
     private void SettingsFiles_Click(object sender,RoutedEventArgs e)=>Run(async token=>

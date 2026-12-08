@@ -80,6 +80,7 @@ public sealed class GitHubClient : IDisposable
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)
     {
+        if(source.ReleaseTag!=null)return await TaggedAsync(source,source.ReleaseTag,architecture,token);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         token = timeout.Token;
@@ -174,6 +175,7 @@ public sealed class GitHubClient : IDisposable
 
     public async Task<Selection?> TaggedAsync(Source source,string tag,string architecture,CancellationToken token)
     {
+        if(!Releases.ValidTag(tag))throw new FormatException("Invalid release tag.");
         var auth = Volatile.Read(ref credentials);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));

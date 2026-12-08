@@ -232,12 +232,13 @@ internal sealed partial class Manager
         return Task.CompletedTask;
     }
 
-    internal Task Configure(string repo, bool? prerelease = null, string? pattern = null, bool changePattern = false)
+    internal Task Configure(string repo, bool? prerelease = null, string? pattern = null, bool changePattern = false, string? releaseTag=null,bool changeTag=false)
     {
         var source = Require(repo);
         EnsureNotPending(source);
         if (changePattern) Releases.AssetFilter(pattern);
-        Store.Put(source with { Prerelease = prerelease ?? source.Prerelease, AssetPattern = changePattern ? pattern : source.AssetPattern });
+        if(changeTag && (!Releases.ValidTag(releaseTag) || repo==SelfRepo&&releaseTag!=null))throw new FormatException("Invalid tag or self-update pin.");
+        Store.Put(source with { Prerelease = prerelease ?? source.Prerelease, AssetPattern = changePattern ? pattern : source.AssetPattern,ReleaseTag=changeTag?releaseTag:source.ReleaseTag });
         GitHub.Invalidate(repo);
         api.ShowMsg("Source settings saved", repo);
         return Task.CompletedTask;
@@ -258,6 +259,7 @@ internal sealed partial class Manager
     private void ValidateReleaseAsset(Source source, Release release, Asset asset)
     {
         EnsureNotPending(source);
+        if(source.ReleaseTag!=null&&source.ReleaseTag!=release.Tag)throw new InvalidOperationException("Release does not match the pinned tag.");
         if (release.Draft || ((release.Prerelease || Releases.LooksPrerelease(release.Tag)) && !source.Prerelease))
             throw new InvalidOperationException("Release is no longer allowed by this source.");
         var pattern = Releases.AssetFilter(source.AssetPattern);

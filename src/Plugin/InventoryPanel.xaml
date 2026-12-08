@@ -190,6 +190,11 @@
                                         <Button x:Name="FilterButton" DockPanel.Dock="Right" Content="Save" Click="SaveFilter_Click" Margin="6,0,0,0"/>
                                         <TextBox x:Name="AssetPattern" MaxLength="256" AutomationProperties.Name="ZIP filename regular expression"/>
                                     </DockPanel>
+                                    <TextBlock Text="Release tag (blank = latest)" Style="{StaticResource Muted}" Margin="0,8,0,4"/>
+                                    <DockPanel>
+                                        <Button x:Name="TagButton" DockPanel.Dock="Right" Content="Save" Click="Tag_Click" Margin="6,0,0,0"/>
+                                        <TextBox x:Name="ReleaseTag" MaxLength="200" AutomationProperties.Name="Pinned release tag"/>
+                                    </DockPanel>
                                     <TextBlock Text="Replacement &amp; rollback" Style="{StaticResource SectionTitle}" Margin="0,18,0,8"/>
                                     <TextBlock Text="Replacing or rolling back can require two restarts. Untracking keeps installed files and backups." Style="{StaticResource Muted}" Margin="0,0,0,10"/>
                                     <WrapPanel>

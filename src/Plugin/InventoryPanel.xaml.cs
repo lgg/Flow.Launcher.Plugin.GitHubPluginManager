@@ -141,6 +141,7 @@ public partial class InventoryPanel : UserControl
         Advanced.IsExpanded = selected?.Source?.Pending != null;
         Prerelease.IsChecked = selected?.Source?.Prerelease == true;
         AssetPattern.Text = selected?.Source?.AssetPattern ?? "";
+        ReleaseTag.Text = selected?.Source?.ReleaseTag ?? "";
         ReleaseStatus.Text = selected?.Repo is { } repo && releaseStatuses.TryGetValue(repo,out var status) ?
             status : "Check the selected source to choose a release ZIP.";
         RefreshActions();
@@ -183,6 +184,7 @@ public partial class InventoryPanel : UserControl
         RepoButton.IsEnabled = !busy && selected?.Repo != null;
         RepoButton.Visibility = selected?.Repo != null ? Visibility.Visible : Visibility.Collapsed;
         ChannelButton.IsEnabled = FilterButton.IsEnabled = Prerelease.IsEnabled = AssetPattern.IsEnabled = !busy && selected?.Source != null && !pending;
+        TagButton.IsEnabled=ReleaseTag.IsEnabled=!busy&&selected?.Source!=null&&!pending&&selected.Repo!=Manager.SelfRepo;
         CancelButton.IsEnabled = !busy && pending && selected?.Version != "Not installed";
     }
 
@@ -309,6 +311,14 @@ public partial class InventoryPanel : UserControl
         {
             string? pattern = string.IsNullOrWhiteSpace(AssetPattern.Text) ? null : AssetPattern.Text.Trim();
             await Work(_ => Mutate(() => manager.Configure(source.Repo,pattern: pattern,changePattern: true)));
+        }
+    }
+    private async void Tag_Click(object sender,RoutedEventArgs e)
+    {
+        if(selected?.Source is { } source)
+        {
+            string? tag=string.IsNullOrWhiteSpace(ReleaseTag.Text)?null:ReleaseTag.Text.Trim();
+            await Work(_=>Mutate(()=>manager.Configure(source.Repo,releaseTag:tag,changeTag:true)));
         }
     }
     private async void Cancel_Click(object sender,RoutedEventArgs e)

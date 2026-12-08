@@ -28,7 +28,7 @@
       <WrapPanel Margin="0,8,0,0" x:Name="LoadActions">
        <Button Content="Load and compare" Click="Load_Click"/>
        <Button Content="Resume last profile" Click="Resume_Click"/>
-       <Button Content="Refresh comparison" Click="Compare_Click"/>
+       <Button Content="Compare loaded" Click="Compare_Click"/>
       </WrapPanel>
      </StackPanel>
      <TextBlock Grid.Row="1" x:Name="PreviewHeader" Text="No profile loaded." TextWrapping="Wrap" Margin="0,10,0,8"/>

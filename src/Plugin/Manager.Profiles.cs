@@ -61,8 +61,11 @@ internal sealed partial class Manager
         if(string.IsNullOrWhiteSpace(location))return;
         var entries=SavedProfiles();
         if(!entries.Any(x=>x.Location==location))return;
+        var journal=ReadProfileState<ProfileJournal>("last-apply.json");
+        bool applied=satisfied&&journal?.Location==location&&journal.Revision==revision&&journal.Selected.Length>0&&
+            journal.Results.Any(x=>x.Status is "Applied" or "Review");
         SaveProfileState("saved.json",entries.Select(x=>x.Location!=location?x:x with
-            { LastComparedRevision=revision,LastAppliedRevision=satisfied?revision:x.LastAppliedRevision }).ToArray());
+            { LastComparedRevision=revision,LastAppliedRevision=applied?revision:x.LastAppliedRevision }).ToArray());
     }
     internal async Task<LoadedProfile> LoadProfile(string location,CancellationToken token)
     {
@@ -71,6 +74,14 @@ internal sealed partial class Manager
         return await GitHub.LoadProfileAsync(ProfileReference.Parse(location),token);
     }
 
+    internal async Task<PortableProfile> ExportProfileAsync(CancellationToken token)
+    {
+        try { if((api.GetPluginManifest()?.Count??0)==0)await api.UpdatePluginManifestAsync(false,token); }
+        catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+        catch(Exception ex){api.LogWarn(nameof(Manager),"Catalog unavailable during profile export: "+ex.GetType().Name);}
+        api.SaveAppAllSettings();
+        return ExportProfile();
+    }
     internal PortableProfile ExportProfile()
     {
         var local = LocalInventory();
@@ -93,10 +104,10 @@ internal sealed partial class Manager
             var bound = sources.FirstOrDefault(s=>string.Equals(s.PluginId,row.Id,StringComparison.OrdinalIgnoreCase));
             var matches = catalog.Where(c=>string.Equals(c.ID,row.Id,StringComparison.OrdinalIgnoreCase)).ToArray();
             string kind = row.Status == "Built-in" ? "builtin" : !row.UserPlugin ? "manual" : bound != null ? "github" :
-                matches.Length == 1 && row.CandidateRepo != null && row.CandidateRepo == (Inventory.Candidate(matches[0].UrlSourceCode) ?? Inventory.Candidate(matches[0].Website)) ? "store" : "manual";
+                matches.Length == 1 && (string.IsNullOrWhiteSpace(plugin.Website)||SameStoreSource(plugin,matches[0])) ? "store" : "manual";
             bool github = kind == "github";
             result.Add(new(row.Id,row.Name,kind,row.Id,github ? bound!.Repo : null,
-                kind is "github" or "store" ? "latest" : null,
+                github ? bound!.ReleaseTag??"latest" : kind=="store"?"latest":null,
                 github ? row.Managed ? "managed" : "bind" : null,
                 github ? bound!.Prerelease : null,github ? bound!.AssetPattern : null,
                 kind == "manual" ? null : !plugin.Disabled,
@@ -104,7 +115,7 @@ internal sealed partial class Manager
                 SettingsVersion: Versions.Parse(plugin.Version)!=null?plugin.Version:null));
         }
         foreach (var source in sources.Where(s=>!result.Any(p=>p.Repository == s.Repo || s.PluginId != null && string.Equals(p.Id,s.PluginId,StringComparison.OrdinalIgnoreCase))))
-            result.Add(new(source.PluginId ?? source.Repo,source.Name ?? source.Repo,"github",source.PluginId,source.Repo,"latest",
+            result.Add(new(source.PluginId ?? source.Repo,source.Name ?? source.Repo,"github",source.PluginId,source.Repo,source.ReleaseTag??"latest",
                 "track",source.Prerelease,source.AssetPattern,Install:false));
         return new(1,"Flow Launcher setup",result.OrderBy(p=>p.Key,StringComparer.OrdinalIgnoreCase).ToArray());
     }
@@ -195,24 +206,26 @@ internal sealed partial class Manager
         if (source?.Pending != null || bound?.Pending != null) return Step("Recovery pending","Finish the existing recovery before applying a profile.",false);
         if (bound != null && bound.Repo != repo || source?.PluginId != null && entry.Id != null && source.PluginId != entry.Id)
             return Step("Conflict","Plugin ID or repository is already bound elsewhere.",false);
-        bool configDiff = source == null || source.Prerelease != (entry.Prerelease ?? false) || source.AssetPattern != entry.AssetPattern;
+        string? pinTag=entry.Version is null or "latest"?null:entry.Version;
+        bool configDiff = source == null || source.Prerelease != (entry.Prerelease ?? false) || source.AssetPattern != entry.AssetPattern || source.ReleaseTag!=pinTag;
         if (entry.Install == false || entry.Management == "track")
             return configDiff ? Step("Track","Save source and release policy without installing.") : Step("Skip","Source already tracked.",false);
-        var requested = (source ?? new Source(repo)) with { Prerelease = entry.Prerelease ?? false,AssetPattern=entry.AssetPattern };
+        var requested = (source ?? new Source(repo)) with { Prerelease = entry.Prerelease ?? false,AssetPattern=entry.AssetPattern,ReleaseTag=pinTag };
         var selection = await ProfileRelease(requested,entry,token);
         if (selection?.Assets.Count != 1) return Step("Conflict","No unique compatible release ZIP. Set the asset filter or select a tag.",false);
         string tag = selection.Release.Tag;
-        if (installed == null) return Step("Install from GitHub",repo+" · "+tag,true,selection);
+        string assetDetail=tag+" · "+selection.Assets[0].Name;
+        if (installed == null) return Step("Install from GitHub",repo+" · "+assetDetail,true,selection);
         if (source?.PluginId == null)
-            return Step(entry.Management == "bind" ? "Bind" : "Adopt","Verify ID against "+tag+"; keep installed files unchanged.",true,selection);
+            return Step(entry.Management == "bind" ? "Bind" : "Adopt","Verify ID against "+assetDetail+"; keep installed files unchanged.",true,selection);
         var current = Versions.Parse(installed.Version);
         var target = Versions.Parse(tag,true);
         if (current != null && target != null && target > current)
-            return Step("Update",installed.Version+" → "+tag+" from linked source.",true,selection);
+            return Step("Update",installed.Version+" → "+assetDetail+" from linked source.",true,selection);
         if (entry.Version is not (null or "latest") && current!=null && target!=null && target<current)
             return Step("Review replacement","Requested GitHub version is older; use explicit Replace if needed.",false);
         if (entry.Management != "bind" && !source.Adopted && !IsManaged(installed,source))
-            return Step("Adopt","Accept installed build without reinstalling; verify when matching.",true,selection);
+            return Step("Adopt","Accept installed build without reinstalling; verify against "+assetDetail+".",true,selection);
         if (configDiff) return Step("Configure","Update source release policy; retain installed files.");
         return PreferenceStep(entry,installed);
     }
@@ -244,8 +257,8 @@ internal sealed partial class Manager
     {
         var local=Inventory.Candidate(installed.Website);
         var source=Inventory.Candidate(catalog.UrlSourceCode)??Inventory.Candidate(catalog.Website);
-        if(local!=null||source!=null)return local!=null&&local==source;
-        return !string.IsNullOrWhiteSpace(installed.Website)&&string.Equals(installed.Website,catalog.Website,StringComparison.OrdinalIgnoreCase);
+        if(!string.IsNullOrWhiteSpace(installed.Website)&&string.Equals(installed.Website,catalog.Website,StringComparison.OrdinalIgnoreCase))return true;
+        return local!=null&&local==source;
     }
     private UserPlugin StoreCatalog(string id)
     {
@@ -254,7 +267,7 @@ internal sealed partial class Manager
         return matches[0];
     }
     private Task<Selection?> ProfileRelease(Source source,ProfilePlugin entry,CancellationToken token) =>
-        entry.Version is null or "latest" ? Latest(source,false,token) : GitHub.TaggedAsync(source,entry.Version,architecture,token);
+        Latest(source,false,token);
 
     internal async Task<ProfileResult[]> ApplyProfile(LoadedProfile bundle,IReadOnlyCollection<ProfileStep> approved,Action<ProfileResult> progress,CancellationToken token,string? location=null)
     {
@@ -323,7 +336,7 @@ internal sealed partial class Manager
         var repo = entry.Repository!;
         var source = Store.Find(repo) ?? new Source(repo);
         if (source.Pending != null) throw new InvalidOperationException("Source has pending operation.");
-        var requested = source with { Prerelease=entry.Prerelease??false,AssetPattern=entry.AssetPattern };
+        var requested = source with { Prerelease=entry.Prerelease??false,AssetPattern=entry.AssetPattern,ReleaseTag=entry.Version is null or "latest"?null:entry.Version };
         if (step.Action is "Track" or "Configure")
         {
             Store.Put(requested); GitHub.Invalidate(repo);
@@ -407,6 +420,7 @@ internal sealed partial class Manager
     }
     internal async Task<string> StageOfflineRestore(LoadedProfile bundle,IReadOnlyCollection<ProfileStep> approved,CancellationToken token)
     {
+        api.SaveAppAllSettings();
         string dataRoot=Path.GetFullPath(api.GetDataDirectory());
         var directory=ProfileStatePath("offline/"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -489,7 +503,15 @@ internal sealed partial class Manager
         if (entry.ActionKeywords != null && installed.HideActionKeywordPanel)
             remaining.Add("Keywords are owned by this plugin; use its settings adapter.");
         if (entry.Enabled.HasValue && entry.Enabled.Value==installed.Disabled) remaining.Add("Enabled state requires offline restore.");
-        if (entry.Settings is { Length: > 0 } && PreferenceStep(entry,installed).Action!="Skip") remaining.Add("Selected settings require offline restore review.");
+        if(entry.Settings is {Length:>0})
+        {
+            var root=ProfileSettingsDirectory(installed.ID);
+            if(root==null || entry.Settings.Any(s=>
+            {
+                var path=Profiles.SafeLocalPath(root,s.Target);
+                return !File.Exists(path)||new FileInfo(path).Length>Profiles.MaxFile||!Packages.Hash(path).Equals(s.Sha256,StringComparison.OrdinalIgnoreCase);
+            }))remaining.Add("Selected settings require offline restore review.");
+        }
         return remaining.Count==0 ? null : string.Join(" ",remaining);
     }
 }
