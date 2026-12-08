@@ -445,7 +445,9 @@ internal sealed partial class Manager
                         return false;
                     }
                     var backup = await MakeBackup(existing);
-                    var pending = ToPending(normalized, manifest, "replace");
+                    var pending = ToPending(normalized, manifest, "replace") with
+                    { OriginalDirectory=Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)) };
+                    await EnsureOriginalUnchanged(existing,backup,source,timeout.Token);
                     Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backup, Pending = pending });
                     normalized = ""; // The journal now owns the validated archive.
                     if (!await api.UninstallPluginAsync(existing, false))
@@ -486,6 +488,7 @@ internal sealed partial class Manager
                 if (replace) throw new InvalidOperationException("No installed plugin to replace. Use install.");
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
+                EnsureNoOtherPackageDirectories(manifest.ID);
                 var pending = ToPending(normalized,manifest,"install") with
                 {
                     Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,"")

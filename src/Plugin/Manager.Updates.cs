@@ -47,7 +47,7 @@ internal sealed partial class Manager
             }
             throw new InvalidOperationException("Flow may have partially applied the update. Both packages and the recovery journal are retained. Restart and run ghpm resume " + staged.Repo + ".",ex);
         }
-        Store.Put(staged with { Pending = null, Receipt = ReplacementReceipt(staged.Pending!) });
+        Store.Put(staged with { Pending = staged.Pending! with { AwaitingRestart=true } });
         if (notify) RestartNotice("Update ready",manifest.Name + " " + manifest.Version);
     }
 
@@ -123,6 +123,7 @@ internal sealed partial class Manager
                     if (!Path.TrimEndingDirectorySeparator(installed.PluginDirectory).Equals(originalDirectory,StringComparison.OrdinalIgnoreCase) &&
                         PathPresent(originalDirectory))
                         throw new InvalidOperationException("The original plugin directory is still present. Resolve the conflicting installation before finalizing recovery.");
+                    EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
                     Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
                     api.ShowMsg("Recovery complete","The updated package is installed and verified.");
                     return;
@@ -136,10 +137,11 @@ internal sealed partial class Manager
             if (PathPresent(originalPath))
                 throw new InvalidOperationException("The original plugin directory remains on disk but is not loaded. Resolve it before installing another package.");
             EnsureDestinationAvailable(manifest);
+            EnsureNoOtherPackageDirectories(manifest.ID);
             if (!api.InstallPlugin(ToUserPlugin(manifest,source.Repo,input),input))
                 throw new InvalidOperationException("Flow rejected recovery. The update journal is retained.");
             await VerifyStagedPackage(manifest,input);
-            Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
+            Store.Put(source with { Pending = pending with { AwaitingRestart=true } });
             RestartNotice("Update recovered",manifest.Name + " " + manifest.Version);
         }
         finally { DeleteTemporary(normalized); }

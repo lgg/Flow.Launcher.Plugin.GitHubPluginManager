@@ -125,7 +125,7 @@ public static class OfflineSettings
         var tx=ReadJson<OfflineTransaction>(statePath);
         if(tx.RequestHash!=Profiles.Hash(Read(requestPath,Profiles.MaxJson)))throw new InvalidDataException("Restore request changed.");
         if(tx.Status=="rolled back")return new("Rolled back","Already rolled back.");
-        if(tx.Status is not ("complete" or "prepared"))throw new InvalidDataException("Unsupported transaction state.");
+        if(tx.Status is not ("complete" or "prepared" or "rolling back"))throw new InvalidDataException("Unsupported transaction state.");
         var expected=request.Files.Select(Target).Concat(request.Preferences.Length==0?Array.Empty<string>():new[]{"Settings/Settings.json"}).ToArray();
         if(tx.Changes==null||!tx.Changes.Select(x=>x.Target).SequenceEqual(expected,StringComparer.Ordinal))throw new InvalidDataException("Invalid rollback targets.");
         for(int i=0;i<tx.Changes.Length;i++)
@@ -137,6 +137,8 @@ public static class OfflineSettings
             var actual=CurrentHash(Destination(change.Target),max);
             if(!EqualHash(actual,change.OriginalHash)&&!EqualHash(actual,change.DesiredHash))throw new InvalidOperationException("Settings changed since restore; automatic rollback would overwrite newer data.");
         }
+        ensureHostStopped();
+        WriteJson(statePath,tx with{Status="rolling back"});
         for(int i=tx.Changes.Length-1;i>=0;i--)
         {
             ensureHostStopped();
@@ -170,6 +172,7 @@ public static class OfflineSettings
             if(tx.RequestHash!=requestHash)throw new InvalidDataException("Offline request changed after preparation.");
             if(tx.Status=="complete")return new("Complete","Already restored. Backups retained.");
             if(tx.Status=="rolled back")return new("Rolled back","Prior restore was rolled back. Prepare a new request.");
+            if(tx.Status=="rolling back")throw new InvalidOperationException("Rollback interrupted. Resume rollback, not restore, before preparing a new request.");
             if(tx.Status!="prepared")throw new InvalidDataException("Unknown transaction state.");
         }
         else
@@ -253,8 +256,9 @@ public static class OfflineSettings
         }
         catch
         {
-            // Stop rollback if the host becomes active; the prepared journal remains resumable.
+            // Persist the rollback direction before touching any original bytes.
             ensureHostStopped();
+            WriteJson(statePath,tx with{Status="rolling back"});
             for(int i=tx.Changes.Length-1;i>=0;i--)
             {
                 ensureHostStopped();

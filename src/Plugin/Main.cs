@@ -48,7 +48,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     public Task InitAsync(PluginInitContext ctx)
     {
         context = ctx;
-        try { manager = new Manager(ctx); manager.StartWatch(); _ = manager.RefreshLabelsSafe(); }
+        try { manager = new Manager(ctx); manager.StartWatch(); _ = manager.ReconcileAfterStartup(); }
         catch (Exception ex)
         {
             startupError = ex.Message;
