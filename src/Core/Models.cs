@@ -169,7 +169,7 @@ public sealed class StateStore
             !ValidArchive(pending.FileName,pending.Sha256) || Versions.Parse(pending.Version) == null)
             return false;
         if (pending.OriginalDirectory!=null && !Packages.SafeComponent(pending.OriginalDirectory))return false;
-        if ((pending.AwaitingRestart || pending.RestoreOriginal) && pending.Kind!="update")return false;
+        if (pending.RestoreOriginal && pending.Kind!="update")return false;
         if (pending.Kind == "install") return pending.Prior is { OriginalDirectory: "" } installPrior &&
             (installPrior.PluginId == source.PluginId || installPrior.PluginId == null && source.Receipt == null && !source.Adopted) &&
             installPrior.Backup == source.Backup;

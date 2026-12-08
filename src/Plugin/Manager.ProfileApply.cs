@@ -193,7 +193,11 @@ internal sealed partial class Manager
                 fresh=current;
             }
             EnsureDestinationAvailable(manifest);
-            EnsureNoOtherPackageDirectories(manifest.ID,fresh?.PluginDirectory);
+            if(fresh==null)
+            {
+                if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent.");
+            }
+            else EnsureNoOtherPackageDirectories(manifest.ID,fresh.PluginDirectory);
             if(backup!=null&&!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),fresh!.PluginDirectory),token))
                 throw new InvalidOperationException("Native original package changed after backup.");
             var pending=new NativeOperation(ToPending(normalized,manifest,update?"update":"install"),backup,originalDirectory,

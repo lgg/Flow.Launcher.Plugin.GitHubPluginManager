@@ -47,6 +47,7 @@ internal sealed partial class Manager
         var installed = Installed(pending.PluginId);
         if (Modified(pending.PluginId)) throw new InvalidOperationException("Restart Flow Launcher before resuming.");
         var input = VerifiedArchive(pending.FileName, pending.Sha256);
+        if(installed!=null&&await TryFinalizeLoadedGitHub(source,installed,input))return;
         if (pending.Kind == "install")
         {
             await ResumeInitialInstall(source,installed,input);
@@ -63,14 +64,6 @@ internal sealed partial class Manager
             EnsureUserPlugin(installed);
             EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
             await EnsureLegacyRecoveryPaths(source,pending,installed.PluginDirectory);
-            if (installed.Version == pending.Version &&
-                await Task.Run(() => Packages.MatchesDirectory(input, installed.PluginDirectory)))
-            {
-                Store.Put(source with { Pending = null, Receipt = ReplacementReceipt(pending) });
-                api.ShowMsg("Recovery complete", "The saved package is already installed and verified.");
-                return;
-            }
-
             var backup = source.Backup ?? throw new InvalidOperationException("The original backup is missing.");
             var original = VerifiedArchive(backup.FileName, backup.Sha256);
             if (installed.Version != backup.Version ||
@@ -95,7 +88,7 @@ internal sealed partial class Manager
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, normalized), normalized))
                 throw new InvalidOperationException("Flow rejected restoration. The pending archive is retained for retry.");
             await VerifyStagedPackage(manifest,normalized);
-            Store.Put(source with { Pending = null, Name = manifest.Name, PluginId = manifest.ID, Receipt = ReplacementReceipt(pending) });
+            Store.Put(source with { Pending = pending with {AwaitingRestart=true} });
             RestartNotice("Restoration ready", manifest.Name + " " + manifest.Version + ". Restart to load it.");
         }
         finally { DeleteTemporary(normalized); }
@@ -148,13 +141,14 @@ internal sealed partial class Manager
                 return;
             }
             await EnsureLegacyRecoveryPaths(source,source.Pending,null);
-            Store.Put(source with { Pending = ToPending(normalized, manifest, "rollback") with { OriginalDirectory=source.Pending.OriginalDirectory } });
+            var recovery=ToPending(normalized, manifest, "rollback") with { OriginalDirectory=source.Pending.OriginalDirectory };
+            Store.Put(source with { Pending = recovery });
             string saved = normalized;
             normalized = "";
             if (!api.InstallPlugin(ToUserPlugin(manifest, repo, saved), saved))
                 throw new InvalidOperationException("Flow rejected recovery. The recovery journal is retained.");
             await VerifyStagedPackage(manifest,saved);
-            Store.Put(source with { Pending = null, Name = manifest.Name, Receipt = null });
+            Store.Put(source with { Pending = recovery with {AwaitingRestart=true} });
             RestartNotice("Original package restored", manifest.Name + " " + manifest.Version);
         }
         finally { DeleteTemporary(normalized); }

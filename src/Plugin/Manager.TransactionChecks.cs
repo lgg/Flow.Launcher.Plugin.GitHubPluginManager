@@ -91,57 +91,100 @@ internal sealed partial class Manager
         if(source.Backup is { } backup)await CheckArchive(backup.FileName,backup.Sha256);
     }
 
+    private void EnsureLoadedUnchanged(PluginMetadata installed)
+    {
+        var current=Installed(installed.ID);
+        if(Modified(installed.ID)||current==null||current.Version!=installed.Version||!SameDirectory(current.PluginDirectory,installed.PluginDirectory))
+            throw new InvalidOperationException("Loaded package changed during verification; review again.");
+    }
+
+    private async Task<bool> LoadedMatchesPackage(PluginMetadata installed,Manifest manifest,string archive,string? originalDirectory)
+    {
+        if(installed.Version!=manifest.Version)return false;
+        EnsureUserPlugin(installed);
+        if(!await Task.Run(()=>Packages.MatchesDirectory(archive,installed.PluginDirectory,allowDiagnosticLogs:true)))return false;
+        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
+        string target=Destination(manifest);
+        if(!SameDirectory(target,installed.PluginDirectory)&&PathPresent(target))
+            throw new InvalidOperationException("The staged target directory also exists.");
+        if(originalDirectory!=null)
+        {
+            string original=Path.Combine(pluginRoot,originalDirectory);
+            if(!SameDirectory(original,installed.PluginDirectory)&&PathPresent(original))
+                throw new InvalidOperationException("The original package directory remains on disk.");
+        }
+        EnsureLoadedUnchanged(installed);
+        return true;
+    }
+
+    private async Task<bool> TryFinalizeLoadedGitHub(Source source,PluginMetadata installed,string archive)
+    {
+        var pending=source.Pending!;
+        if(pending.RestoreOriginal)
+        {
+            await ResumeOriginalUpdate(source,installed);
+            return true;
+        }
+        if(installed.Version!=pending.Version)return false;
+        var manifest=await ReadRecoveryManifest(archive,pending.PluginId,pending.Version);
+        ValidateIdentity(source,manifest);
+        if(!await LoadedMatchesPackage(installed,manifest,archive,pending.Kind=="update"?pending.Prior!.OriginalDirectory:pending.OriginalDirectory))return false;
+        if(pending.Kind is "replace" or "rollback")await EnsureLegacyRecoveryPaths(source,pending,installed.PluginDirectory);
+        EnsureLoadedUnchanged(installed);
+        if(Require(source.Repo)!=source)throw new InvalidOperationException("Recovery journal changed while checking the loaded package.");
+        Store.Put(source with{Pending=null,Name=manifest.Name,Receipt=ReplacementReceipt(pending)});
+        api.ShowMsg("Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
+        return true;
+    }
+
+    private async Task<bool> TryFinalizeLoadedNative(NativeOperation operation,Manifest manifest,string archive,PluginMetadata installed)
+    {
+        if(operation.RestoreOriginal)
+        {
+            await ResumeNativeOriginal(operation,manifest,installed);
+            return true;
+        }
+        if(!await LoadedMatchesPackage(installed,manifest,archive,operation.OriginalDirectory))return false;
+        if(NativePendingFor(operation.Package.PluginId)!=operation)throw new InvalidOperationException("Native recovery journal changed during verification.");
+        ClearNativeOperation(operation);
+        api.ShowMsg("Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
+        return true;
+    }
+
     internal async Task ReconcileAfterStartup()
     {
         try
         {
             await RunChecked(async () =>
             {
-                foreach(var source in Store.Snapshot().Where(s=>s.Pending is { } pending&&(pending.AwaitingRestart||pending.RestoreOriginal)))
+                // A restart flag is useful for display but not proof: a crash can occur before it is saved.
+                // Startup only verifies loaded packages; installation and removal require explicit actions.
+                foreach(var source in Store.Snapshot().Where(s=>s.Pending!=null))
                 {
                     if(Modified(source.PluginId))continue;
                     try
                     {
                         var installed=Installed(source.PluginId);
-                        if(source.Pending!.RestoreOriginal)
-                        {
-                            if(installed!=null)await ResumeOriginalUpdate(source,installed);
-                            continue;
-                        }
-                        if(installed==null||installed.Version!=source.Pending.Version)continue;
-                        EnsureUserPlugin(installed);
-                        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
-                        var expected=Path.Combine(pluginRoot,installed.Name+"-"+installed.Version);
-                        if(!SameDirectory(expected,installed.PluginDirectory)&&PathPresent(expected))continue;
-                        var old=Path.Combine(pluginRoot,source.Pending.Prior!.OriginalDirectory);
-                        if(!SameDirectory(old,installed.PluginDirectory)&&PathPresent(old))continue;
-                        var archive=VerifiedArchive(source.Pending.FileName,source.Pending.Sha256);
-                        if(!await Task.Run(()=>Packages.MatchesDirectory(archive,installed.PluginDirectory,allowDiagnosticLogs:true)))continue;
-                        Store.Put(source with{Pending=null,Receipt=ReplacementReceipt(source.Pending)});
+                        if(installed==null)continue;
+                        var pending=source.Pending!;
+                        if(!pending.RestoreOriginal&&installed.Version!=pending.Version)continue;
+                        await TryFinalizeLoadedGitHub(source,installed,VerifiedArchive(pending.FileName,pending.Sha256));
                     }
-                    catch(Exception ex){api.LogWarn(nameof(Manager),"Update still requires recovery: "+ex.Message);}
+                    catch(Exception ex){api.LogWarn(nameof(Manager),"Package still requires recovery: "+ex.Message);}
                 }
-                foreach(var op in NativeOperations().Where(n=>n.AwaitingRestart||n.RestoreOriginal))
+                foreach(var op in NativeOperations(tolerateInvalid:true))
                 {
                     if(Modified(op.Package.PluginId))continue;
                     try
                     {
                         var installed=Installed(op.Package.PluginId);
-                        if(op.RestoreOriginal)
+                        if(installed==null||!op.RestoreOriginal&&installed.Version!=op.Package.Version)continue;
+                        await WithNativeOperation(op.Package.PluginId,async (saved,target,archive,loaded)=>
                         {
-                            if(installed!=null)await WithNativeOperation(op.Package.PluginId,(saved,target,_,loaded)=>ResumeNativeOriginal(saved,target,loaded));
-                            continue;
-                        }
-                        if(installed==null||installed.Version!=op.Package.Version)continue;
-                        EnsureUserPlugin(installed);
-                        EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
-                        var expected=Path.Combine(pluginRoot,installed.Name+"-"+installed.Version);
-                        if(!SameDirectory(expected,installed.PluginDirectory)&&PathPresent(expected))continue;
-                        if(op.OriginalDirectory!=null&&PathPresent(Path.Combine(pluginRoot,op.OriginalDirectory)))continue;
-                        if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(op.Package.FileName,op.Package.Sha256),installed.PluginDirectory,allowDiagnosticLogs:true)))continue;
-                        ClearNativeOperation(op);
+                            if(loaded!=null)await TryFinalizeLoadedNative(saved,target,archive,loaded);
+                        });
                     }
-                    catch(Exception ex){api.LogWarn(nameof(Manager),"Native update still requires recovery: "+ex.Message);}
+                    catch(Exception ex){api.LogWarn(nameof(Manager),"Native package still requires recovery: "+ex.Message);}
                 }
             });
         }

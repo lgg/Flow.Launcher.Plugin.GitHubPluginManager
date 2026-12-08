@@ -36,6 +36,7 @@ internal sealed partial class Manager
                 installed.Version!=backup.Version||
                 !await Task.Run(()=>Packages.MatchesDirectory(archive,installed.PluginDirectory,allowDiagnosticLogs:true)))
                 throw new InvalidOperationException("Loaded original does not match the saved backup or another directory remains. Recovery retained.");
+            EnsureLoadedUnchanged(installed);
             return true;
         }
         if(PathPresent(old))throw new InvalidOperationException("Unloaded original directory remains on disk.");
@@ -56,6 +57,7 @@ internal sealed partial class Manager
         if(await RestoreOriginalPackage(pending.PluginId,target,backup,pending.Prior!.OriginalDirectory,installed,
             (manifest,path)=>ToUserPlugin(manifest,source.Repo,path)))
         {
+            if(Require(source.Repo)!=source)throw new InvalidOperationException("Original recovery journal changed during verification.");
             Store.Put(BeforeForwardUpdate(source));
             api.ShowMsg("Original package restored",backup.Version+" · verified after restart.");
         }
@@ -73,6 +75,7 @@ internal sealed partial class Manager
         if(await RestoreOriginalPackage(op.Package.PluginId,target,backup,op.OriginalDirectory!,installed,
             (manifest,path)=>NativePackage(op,manifest,path)))
         {
+            if(NativePendingFor(op.Package.PluginId)!=op)throw new InvalidOperationException("Original native recovery journal changed during verification.");
             ClearNativeOperation(op);
             api.ShowMsg("Original native package restored",backup.Version+" · verified after restart.");
         }
