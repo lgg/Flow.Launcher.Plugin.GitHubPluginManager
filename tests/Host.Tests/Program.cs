@@ -86,6 +86,33 @@ async Task Reject(Func<Task> work, string message)
 try
 {
     Check(manager.Require(Manager.SelfRepo).PluginId == Manager.SelfId,"self source registered without manual add");
+    PluginMetadata FixtureMetadata(string fixtureId,string name,string path)
+    {
+        var metadata = new PluginMetadata { ID = fixtureId, Name = name, Version = "1.0.0", ExecuteFileName = "Fixture.dll", IcoPath = "icon.png" };
+        typeof(PluginMetadata).GetProperty(nameof(PluginMetadata.PluginDirectory))!.SetValue(metadata,path);
+        return metadata;
+    }
+    var localPath = Path.Combine(profile,"Plugins","classify");
+    var externalPath = Path.Combine(profile,"External");
+    Directory.CreateDirectory(localPath);
+    Directory.CreateDirectory(externalPath);
+    var localPlugin = FixtureMetadata("aabbccdd0011","Local",localPath + Path.DirectorySeparatorChar);
+    var builtin = FixtureMetadata("0ECADE17459B49F587BF81DC3A125110","Built-in",externalPath);
+    var external = FixtureMetadata("aabbccdd0012","External",externalPath);
+    var absent = FixtureMetadata("aabbccdd0013","Absent",Path.Combine(profile,"Plugins","missing"));
+    var duplicate = FixtureMetadata("aabbccdd0011","Conflict",externalPath);
+    flow.AdditionalLoaded.AddRange([localPlugin,localPlugin,builtin,external,absent]);
+    var classification = manager.LocalInventory();
+    Check(classification.Single(x => x.Id == localPlugin.ID).Status == "Untracked","same metadata reference and trailing slash are not duplicates");
+    Check(classification.Single(x => x.Id == builtin.ID).Status == "Built-in","built-in status is exclusive");
+    Check(classification.Single(x => x.Id == external.ID).Status == "External","external status is exclusive");
+    Check(classification.Single(x => x.Id == absent.ID).Status == "Unavailable","missing folder is not a duplicate");
+    flow.AdditionalLoaded.Add(duplicate);
+    var collision = manager.LocalInventory().Single(x => x.Id == localPlugin.ID);
+    Check(collision.Status == "Duplicate ID" && !collision.UserPlugin && collision.Detail.Contains(localPlugin.ID),"actual duplicate ID has precise diagnostic");
+    await Reject(() => Task.FromResult(manager.Installed(localPlugin.ID)),"duplicate ID also blocks mutation lookup");
+    flow.AdditionalLoaded.Clear();
+    await Reject(() => manager.RunChecked(() => throw new InvalidOperationException("fixture error")),"workspace receives mutation failures");
     await Reject(() => manager.Remove(Manager.SelfRepo),"self source cannot be untracked");
     var v1 = Publish(repo,"1.0.0",id);
     await manager.Add(repo);
@@ -324,6 +351,7 @@ public class FakeFlow : DispatchProxy
     public string Profile = "";
     public bool Consent = true;
     public bool FailUninstall;
+    public List<PluginMetadata> AdditionalLoaded { get; } = [];
     public Dictionary<string,PluginMetadata> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Modified { get; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,PluginMetadata?> pending = new(StringComparer.OrdinalIgnoreCase);
@@ -346,7 +374,7 @@ public class FakeFlow : DispatchProxy
             case "GetDataDirectory": return Profile;
             case "GetPluginManifest": return Array.Empty<UserPlugin>();
             case "GetAllPlugins":
-                return Installed.Values.Select(m =>
+                return Installed.Values.Concat(AdditionalLoaded).Select(m =>
                 {
                     var pair = new PluginPair();
                     typeof(PluginPair).GetProperty(nameof(PluginPair.Metadata))!.SetValue(pair,m);

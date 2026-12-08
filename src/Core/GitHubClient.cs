@@ -23,8 +23,9 @@ public sealed class GitHubClient : IDisposable
     public void SetToken(string? token)
     {
         if (token != null) token = ValidateToken(token);
-        var previous = Volatile.Read(ref credentials);
-        Interlocked.Exchange(ref credentials, new Credentials(token, previous.Generation + 1));
+        Credentials previous;
+        do { previous = Volatile.Read(ref credentials); }
+        while (!ReferenceEquals(Interlocked.CompareExchange(ref credentials,new Credentials(token,previous.Generation + 1),previous),previous));
         cache.Clear();
         repositoryCache.Clear();
     }
@@ -48,6 +49,7 @@ public sealed class GitHubClient : IDisposable
     public async Task<RepositoryIdentity> RepositoryAsync(string repo, bool refresh, CancellationToken token)
     {
         repo = Repositories.Parse(repo);
+        token.ThrowIfCancellationRequested();
         var auth = Volatile.Read(ref credentials);
         var key = (repo, auth.Generation);
         if (!refresh && repositoryCache.TryGetValue(key, out var cached) &&
@@ -73,7 +75,7 @@ public sealed class GitHubClient : IDisposable
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(60) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.3");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.4");
     }
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)
@@ -81,6 +83,7 @@ public sealed class GitHubClient : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         token = timeout.Token;
+        token.ThrowIfCancellationRequested();
         var auth = Volatile.Read(ref credentials);
         var key = (source.Repo, source.Prerelease, source.AssetPattern ?? "", architecture, auth.Generation);
         if (!refresh && cache.TryGetValue(key, out var entry) &&
@@ -109,7 +112,9 @@ public sealed class GitHubClient : IDisposable
 
     public void Invalidate(string repo)
     {
+        repo = Repositories.Parse(repo);
         foreach (var key in cache.Keys.Where(k => k.Repo == repo)) cache.TryRemove(key, out _);
+        foreach (var key in repositoryCache.Keys.Where(k => k.Repo == repo)) repositoryCache.TryRemove(key, out _);
     }
 
     public async Task DownloadAsync(string repo, Asset asset, string destination, CancellationToken token)
@@ -140,6 +145,7 @@ public sealed class GitHubClient : IDisposable
                 await CopyBoundedAsync(source, target, asset.Size, token);
             }
             if (new FileInfo(destination).Length != asset.Size) throw new InvalidDataException("Downloaded size differs from GitHub metadata.");
+            if (Volatile.Read(ref credentials) != auth) throw new InvalidOperationException("GitHub authorization changed. Select the release again.");
             if (!string.IsNullOrWhiteSpace(asset.Digest))
             {
                 var parts = asset.Digest.Split(':', 2);

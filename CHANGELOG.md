@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.3
+
+- Classify loaded plugins individually: Built-in, External, Duplicate ID, Linked directory, Invalid ID or Unavailable; never conflate restrictions.
+- Ignore repeated references to the same host metadata, handle trailing directory separators, and consistently block ambiguous or unsafe plugin mutations.
+- Show real operation failures in the workspace, retain discovery diagnostics, and harden release cache, credential and recovery state handling.
+- Extend host-contract regression coverage for classification and operation errors.
+
 ## 1.4.2
 
 - Adopt already installed plugins without reinstalling or requiring a newer release, including already-bound sources.

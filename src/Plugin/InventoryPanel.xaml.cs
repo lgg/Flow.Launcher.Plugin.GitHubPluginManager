@@ -63,10 +63,10 @@ public partial class InventoryPanel : UserControl
 
     private void ReloadLocal()
     {
-        var old = entries.Where(x => x.Repo != null && x.Identity != null)
+        var old = entries.Where(x => x.Repo != null && (x.Identity != null || x.Error != null))
             .GroupBy(x => x.Repo!).ToDictionary(g => g.Key,g => g.First(),StringComparer.OrdinalIgnoreCase);
         entries = manager.LocalInventory().Select(row => row.Repo != null && old.TryGetValue(row.Repo,out var prev) ?
-            row with { Identity = prev.Identity, Error = prev.Error } : row).ToList();
+            row with { Identity = row.UserPlugin ? prev.Identity : null, Error = row.UserPlugin ? prev.Error : null } : row).ToList();
         foreach (var source in manager.Store.Snapshot().Where(s => !entries.Any(r => r.Source?.Repo == s.Repo)))
             entries.Add(new InventoryRow(source.PluginId ?? "",source.Name ?? source.Repo,source.PluginId == null ? "Unknown" : "Not installed",
                 source.Repo,source,true,source.Pending != null ? "Recovery pending" : source.PluginId == null ? "Not bound · installation unknown" : "Not installed"));
@@ -95,7 +95,7 @@ public partial class InventoryPanel : UserControl
             (UpdatesFilter.IsChecked != true || r.Repo != null && releaseStatuses.TryGetValue(r.Repo,out var releaseStatus) && releaseStatus.StartsWith("Update available",StringComparison.Ordinal)) &&
             (UntrackedFilter.IsChecked != true || r.UserPlugin && r.Source?.PluginId == null && r.Id.Length > 0) &&
             (search.Length == 0 || r.Name.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-                r.Repository.Contains(search,StringComparison.OrdinalIgnoreCase)))
+                r.Repository.Contains(search,StringComparison.OrdinalIgnoreCase) || r.Status.Contains(search,StringComparison.OrdinalIgnoreCase)))
             .OrderBy(r => r.Name,StringComparer.OrdinalIgnoreCase)
             .Select(r => r with { ReleaseSummary = r.Repo != null && releaseStatuses.TryGetValue(r.Repo,out var status) ? status : null }).ToList();
         Rows.ItemsSource = rows;
@@ -151,6 +151,7 @@ public partial class InventoryPanel : UserControl
         if (!ready) return;
         bool source = selected?.Repo != null && selected.UserPlugin;
         bool pending = selected?.Source?.Pending != null;
+        bool canChange = selected?.UserPlugin == true && selected.Status is not ("Restart required" or "Restart / recovery pending");
         bool asset = selectedRelease != null && Assets.SelectedItem is Asset;
         GlobalActions.IsEnabled = !busy;
         AddAction.IsEnabled = !busy;
@@ -161,22 +162,22 @@ public partial class InventoryPanel : UserControl
         RecoverySection.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
         ImportButton.Visibility = selected?.Source == null && selected?.Id.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         BindButton.Visibility = selected?.Source is { PluginId: null } ? Visibility.Visible : Visibility.Collapsed;
-        BindButton.IsEnabled = !busy && source && !pending && asset && selected?.Source is { PluginId: null };
+        BindButton.IsEnabled = !busy && source && canChange && !pending && asset && selected?.Source is { PluginId: null };
         bool canAdopt = source && selected?.Source != null && selected.Version != "Not installed";
         AdoptButton.Visibility = canAdopt ? Visibility.Visible : Visibility.Collapsed;
-        AdoptButton.IsEnabled = !busy && !pending && asset && canAdopt;
+        AdoptButton.IsEnabled = !busy && canChange && !pending && asset && canAdopt;
         AdoptButton.Content = selected?.Managed == true ? "Verify installed build" : "Take under management";
         InstallButton.Visibility = selected?.Source != null ? Visibility.Visible : Visibility.Collapsed;
         var currentVersion = Versions.Parse(selected?.Version);
         var releaseVersion = Versions.Parse(selectedRelease?.Release.Tag,true);
         InstallButton.Content = currentVersion != null && releaseVersion != null && releaseVersion <= currentVersion ? "Review / adopt package" : "Install / update";
         CheckButton.IsEnabled = !busy && source && !pending;
-        ImportButton.IsEnabled = !busy && asset && selected?.CanImport == true;
-        InstallButton.IsEnabled = !busy && asset && selected?.Source != null && !pending;
-        ReplaceButton.IsEnabled = !busy && asset && selected?.Source?.PluginId != null && !pending &&
+        ImportButton.IsEnabled = !busy && canChange && asset && selected?.CanImport == true;
+        InstallButton.IsEnabled = !busy && source && canChange && asset && selected?.Source != null && !pending;
+        ReplaceButton.IsEnabled = !busy && canChange && asset && selected?.Source?.PluginId != null && !pending &&
             selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
-        RollbackButton.IsEnabled = !busy && selected?.Source?.Backup != null && !pending && selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
-        ResumeButton.IsEnabled = !busy && pending;
+        RollbackButton.IsEnabled = !busy && canChange && selected?.Source?.Backup != null && !pending && selected.Repo != Manager.SelfRepo && selected.Version != "Not installed";
+        ResumeButton.IsEnabled = !busy && pending && selected?.UserPlugin == true;
         RecoverButton.IsEnabled = !busy && pending && selected?.Version == "Not installed";
         RemoveButton.IsEnabled = !busy && selected?.Source != null && !pending && selected.Repo != Manager.SelfRepo;
         RepoButton.IsEnabled = !busy && selected?.Repo != null;
@@ -217,16 +218,19 @@ public partial class InventoryPanel : UserControl
 
     private async Task Mutate(Func<Task> action)
     {
-        await manager.Run(action);
-        releases.Clear();
-        releaseStatuses.Clear();
-        ReloadLocal();
+        try { await manager.RunChecked(action); }
+        finally
+        {
+            releases.Clear();
+            releaseStatuses.Clear();
+            ReloadLocal();
+        }
     }
     private async void Scan_Click(object sender,RoutedEventArgs e) => await Work(token => Scan(true,token));
     private async void Check_Click(object sender,RoutedEventArgs e) => await Work(CheckSelected);
     private async void CheckAll_Click(object sender,RoutedEventArgs e) => await Work(async token =>
     {
-        foreach (var row in entries.Where(r => r.Source != null && r.Repo != null).GroupBy(r => r.Repo).Select(g => g.First()))
+        foreach (var row in entries.Where(r => r.UserPlugin && r.Source != null && r.Repo != null && r.Source.Pending == null).GroupBy(r => r.Repo).Select(g => g.First()))
         {
             token.ThrowIfCancellationRequested();
             try

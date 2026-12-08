@@ -186,7 +186,7 @@ internal sealed partial class Manager
     internal PluginMetadata? Installed(string? id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
-        var matches = api.GetAllPlugins().Select(p => p.Metadata)
+        var matches = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata))
             .Where(m => string.Equals(m.ID, id, StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count > 1) throw new InvalidOperationException("Multiple loaded plugins share this ID. Resolve the duplicate first.");
         return matches.SingleOrDefault();
@@ -198,18 +198,23 @@ internal sealed partial class Manager
 
     internal async Task Run(Func<Task> action)
     {
-        // A second mutation must not start while an archive is being validated or a plugin is changing.
-        if (Volatile.Read(ref stopped) != 0) return;
-        if (!await mutations.WaitAsync(0))
-        {
-            api.ShowMsg("GitHub Plugin Manager", "Another operation is in progress.");
-            return;
-        }
-        try { if (Volatile.Read(ref stopped) == 0) await action(); }
+        try { await RunChecked(action); }
         catch (Exception ex)
         {
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);
             api.ShowMsgError("GitHub Plugin Manager", ex.Message);
+        }
+    }
+
+    // The launcher reports errors in notifications; the workspace needs the actual result.
+    internal async Task RunChecked(Func<Task> action)
+    {
+        if (Volatile.Read(ref stopped) != 0) throw new InvalidOperationException("Plugin is shutting down.");
+        if (!await mutations.WaitAsync(0)) throw new InvalidOperationException("Another operation is in progress.");
+        try
+        {
+            if (Volatile.Read(ref stopped) != 0) throw new InvalidOperationException("Plugin is shutting down.");
+            await action();
         }
         finally
         {
@@ -620,18 +625,47 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Target plugin folder already exists. Restart Flow or resolve the leftover directory before installing: " + target);
     }
 
+    internal sealed record PluginLocation(string Status,string Detail)
+    {
+        internal bool Allowed => Status == "User plugin";
+    }
+
+    internal PluginLocation ClassifyLocation(PluginMetadata metadata)
+    {
+        if (metadata.ID != null && BuiltInIds.Contains(metadata.ID))
+            return new("Built-in","Flow Launcher built-in plugin; managed by the host.");
+        if (!Packages.ValidId(metadata.ID))
+            return new("Invalid ID","Plugin metadata does not contain a valid plugin ID.");
+        if (string.IsNullOrWhiteSpace(metadata.PluginDirectory))
+            return new("Unavailable","Flow Launcher did not supply the plugin directory.");
+        try
+        {
+            if (!Path.IsPathFullyQualified(metadata.PluginDirectory))
+                return new("Unavailable","Plugin directory is not an absolute path.");
+            var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(metadata.PluginDirectory));
+            string relative = Path.GetRelativePath(pluginRoot,path);
+            if (Path.IsPathRooted(relative) || relative == "." || relative == ".." ||
+                relative.StartsWith(".." + Path.DirectorySeparatorChar,StringComparison.Ordinal) ||
+                relative.Contains(Path.DirectorySeparatorChar))
+                return new("External","Outside the Flow Launcher user plugin folder: " + path);
+            var rootAttributes = File.GetAttributes(pluginRoot);
+            var attributes = File.GetAttributes(path);
+            if ((rootAttributes & FileAttributes.Directory) == 0 || (attributes & FileAttributes.Directory) == 0)
+                return new("Unavailable","Plugin path is not a directory.");
+            if ((rootAttributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.ReparsePoint) != 0)
+                return new("Linked directory","User plugin folder or plugin directory is a symbolic link or junction; changes are blocked.");
+            return new("User plugin","");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            return new("Unavailable","Plugin directory cannot be inspected (" + ex.GetType().Name + ").");
+        }
+    }
+
     private void EnsureUserPlugin(PluginMetadata existing)
     {
-        if (BuiltInIds.Contains(existing.ID)) throw new InvalidOperationException("Built-in plugins are not supported.");
-        var path = Path.GetFullPath(existing.PluginDirectory);
-        string relative = Path.GetRelativePath(pluginRoot, path);
-        if (Path.IsPathRooted(relative) || relative == "." || relative == ".." ||
-            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
-            relative.Contains(Path.DirectorySeparatorChar))
-            throw new InvalidOperationException("Installed plugin is outside Flow's user plugin directory.");
-        if ((File.GetAttributes(pluginRoot) & FileAttributes.ReparsePoint) != 0 ||
-            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException("Plugin directory is a link; refusing to modify it.");
+        var location = ClassifyLocation(existing);
+        if (!location.Allowed) throw new InvalidOperationException(location.Status + ": " + location.Detail);
     }
 
     private async Task<Backup> MakeBackup(PluginMetadata existing)

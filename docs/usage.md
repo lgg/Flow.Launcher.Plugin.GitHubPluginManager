@@ -96,3 +96,7 @@ A normal update uses the host's supported update API and leaves the plugin's sep
 ## Managed inventory filter
 
 Tracked includes all tracked sources. Managed includes verified and explicitly adopted installed plugins. Select Take under management after choosing a release ZIP, or run `ghpm adopt owner/repo`. A matching package is retained for verification; otherwise the installed build is explicitly unverified and future updates use the selected source. No installed files are modified by adoption.
+
+## Restricted local plugins
+
+Built-in means a known Flow Launcher built-in ID. External means the loaded directory is outside the supported user plugin folder. Duplicate ID means distinct loaded host metadata records share an ID; it does not imply two installed folders. Linked directory, Invalid ID and Unavailable indicate separate safety restrictions. The detail pane explains the reason. The manager does not modify restricted plugins.

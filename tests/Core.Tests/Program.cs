@@ -126,6 +126,9 @@ try
     Check(new StateStore(storePath).Find(source.Repo)?.PluginId == valid.ID, "source binding persists");
     Reject(() => store.Put(new Source("fork/repo", valid.ID.ToUpperInvariant())), "duplicate plugin binding");
     var bound = store.Find(source.Repo)!;
+    Reject(() => Packages.SafePath("folder//"),"reject repeated trailing path separators");
+    Reject(() => store.Put(bound with { Pending = new Pending(Guid.NewGuid().ToString("N")+".zip",new string('a',64),"1.0.0",valid.ID,"rollback") }),"pending recovery needs original backup");
+    bound = bound with { Backup = new Backup(Guid.NewGuid().ToString("N")+".zip",new string('b',64),"1.2.3",DateTimeOffset.UtcNow) };
     store.Put(bound with { Pending = new Pending(Guid.NewGuid().ToString("N")+".zip",new string('a',64),"1.0.0",valid.ID,"rollback") });
     Check(new StateStore(storePath).Find(source.Repo)?.Pending?.Kind == "rollback", "rollback journal persists");
     store.Remove("another/repo");

@@ -26,7 +26,7 @@ public static class Packages
 
     public static string SafePath(string path)
     {
-        if (string.IsNullOrEmpty(path) || path.Length > 512 || path.Contains('\\'))
+        if (string.IsNullOrEmpty(path) || path.Length > 512 || path.Contains('\\') || path.EndsWith("//",StringComparison.Ordinal))
             throw new InvalidDataException("Invalid archive path.");
         var segments = path.TrimEnd('/').Split('/');
         if (segments.Any(s => !SafeComponent(s))) throw new InvalidDataException("Unsafe archive path: " + path);

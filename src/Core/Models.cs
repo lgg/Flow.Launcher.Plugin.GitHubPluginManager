@@ -144,7 +144,7 @@ public sealed class StateStore
         return (!s.Adopted || s.PluginId != null) && (s.PluginId == null || Packages.ValidId(s.PluginId)) &&
             (s.Backup == null || (ValidArchive(s.Backup.FileName, s.Backup.Sha256) && Versions.Parse(s.Backup.Version) != null)) &&
             (s.Receipt == null || (s.PluginId != null && ValidArchive(s.Receipt.FileName, s.Receipt.Sha256) && Versions.Parse(s.Receipt.Version) != null)) &&
-            (s.Pending == null || (s.PluginId == s.Pending.PluginId && ValidArchive(s.Pending.FileName, s.Pending.Sha256) &&
+            (s.Pending == null || (s.PluginId != null && s.Backup != null && s.PluginId == s.Pending.PluginId && ValidArchive(s.Pending.FileName, s.Pending.Sha256) &&
                 Versions.Parse(s.Pending.Version) != null && s.Pending.Kind is "replace" or "rollback"));
     }
 

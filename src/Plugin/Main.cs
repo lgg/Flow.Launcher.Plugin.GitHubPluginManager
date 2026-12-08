@@ -188,7 +188,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             .Select(r =>
             {
                 string detail = r.Version + " · " + r.Status + " · " + r.Repository +
-                    (r.Identity?.Fork == true ? " · " + r.Kind : "");
+                    (!r.UserPlugin ? " · " + r.Detail : r.Identity?.Fork == true ? " · " + r.Kind : "");
                 if (r.Repo == null || !r.UserPlugin) return Info(r.Name,detail);
                 return Navigate(keyword,r.Name,detail,
                     (r.Source?.PluginId == null ? "import " : "source ") + r.Repo,100);

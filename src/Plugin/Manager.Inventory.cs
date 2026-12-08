@@ -8,13 +8,13 @@ using System.Windows;
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
 internal sealed record InventoryRow(string Id, string Name, string Version, string? Repo, Source? Source,
-    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null, string? ReleaseSummary = null, string? CandidateRepo = null)
+    bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null, string? ReleaseSummary = null, string? CandidateRepo = null, string? Restriction = null)
 {
     public bool Managed => Status is "Managed" or "Managed (adopted)";
     public string Repository => Repo ?? "No GitHub source";
-    public string Kind => !UserPlugin ? "Built-in / external" : Identity == null ? "Not checked" :
+    public string Kind => !UserPlugin ? Status : Repo == null ? "No GitHub source" : Identity == null ? "Not checked" :
         Identity.Fork ? "Fork of " + (Identity.Parent?.FullName ?? Identity.Root?.FullName ?? "another repository") : "GitHub repository";
-    public string Detail => Error ?? (CatalogRepo != null && CatalogRepo != Repo ? "Store: " + CatalogRepo : Kind);
+    public string Detail => Restriction ?? Error ?? (CatalogRepo != null && CatalogRepo != Repo ? "Store: " + CatalogRepo : Kind);
     public bool CanImport => UserPlugin && Id.Length > 0 && Version != "Not installed" && Repo != null && Source?.PluginId == null && Identity != null && Error == null;
 }
 
@@ -37,11 +37,11 @@ internal sealed partial class Manager
         verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&
         match.Directory == metadata.PluginDirectory && match.Version == metadata.Version;
 
-    private bool IsUserPlugin(PluginMetadata metadata)
-    {
-        try { EnsureUserPlugin(metadata); return true; }
-        catch (Exception) { return false; }
-    }
+    private bool IsUserPlugin(PluginMetadata metadata) => ClassifyLocation(metadata).Allowed;
+
+    // Repeated references to the very same host metadata are not separate installations.
+    private static List<PluginMetadata> UniqueMetadata(IEnumerable<PluginMetadata> items) =>
+        items.Distinct<PluginMetadata>(ReferenceEqualityComparer.Instance).ToList();
 
     private static Task OnUi(Action action)
     {
@@ -61,13 +61,16 @@ internal sealed partial class Manager
             if (Volatile.Read(ref stopped) != 0) return;
             var sources = Store.Snapshot();
             List<PluginMetadata> plugins = [];
-            await OnUi(() => plugins = api.GetAllPlugins().Select(p => p.Metadata).ToList());
+            await OnUi(() => plugins = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata)));
+            var duplicates = plugins.Where(p => Packages.ValidId(p.ID)).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var checks = new List<(PluginMetadata Metadata, Source Source)>();
             foreach (var metadata in plugins)
             {
+                if (!Packages.ValidId(metadata.ID)) continue;
                 var source = sources.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
                 if (source?.Receipt != null && source.Pending == null && !Modified(metadata.ID) &&
-                    IsUserPlugin(metadata) && source.Receipt.Version == metadata.Version)
+                    !duplicates.Contains(metadata.ID) && IsUserPlugin(metadata) && source.Receipt.Version == metadata.Version)
                     checks.Add((metadata,source));
             }
             verified.Clear();
@@ -89,8 +92,12 @@ internal sealed partial class Manager
                 RestoreLabelsCore();
                 if (!Store.ShowLabels) return;
                 var current = Store.Snapshot();
-                foreach (var metadata in api.GetAllPlugins().Select(p => p.Metadata))
+                var loaded = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata));
+                foreach (var group in loaded.GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase))
                 {
+                    if (group.Count() != 1) continue;
+                    var metadata = group.First();
+                    if (!Packages.ValidId(metadata.ID)) continue;
                     var source = current.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
                     if (source == null || !IsUserPlugin(metadata)) continue;
                     var original = metadata.Description ?? "";
@@ -135,23 +142,26 @@ internal sealed partial class Manager
         try { catalog = api.GetPluginManifest() ?? []; }
         catch (Exception ex) { api.LogWarn(nameof(Manager),"Catalog unavailable: " + ex.GetType().Name); catalog = []; }
         var result = new List<InventoryRow>();
-        foreach (var group in api.GetAllPlugins().Select(p => p.Metadata).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase))
+        foreach (var group in UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata)).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase))
         {
             var p = group.First();
-            bool user = group.Count() == 1 && IsUserPlugin(p);
+            var location = group.Count() > 1 && Packages.ValidId(p.ID)
+                ? new PluginLocation("Duplicate ID",group.Count() + " loaded plugin records share ID " + p.ID + ". Resolve the ID conflict before managing.")
+                : ClassifyLocation(p);
+            bool user = location.Allowed;
             var catalogRepos = catalog.Where(c => string.Equals(c.ID,p.ID,StringComparison.OrdinalIgnoreCase))
                 .Select(c => Inventory.Candidate(c.UrlSourceCode) ?? Inventory.Candidate(c.Website))
                 .Where(x => x != null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             string? catalogRepo = catalogRepos.Length == 1 ? catalogRepos[0] : null;
-            var bound = sources.SingleOrDefault(s => string.Equals(s.PluginId,p.ID,StringComparison.OrdinalIgnoreCase));
+            var bound = Packages.ValidId(p.ID) ? sources.SingleOrDefault(s => string.Equals(s.PluginId,p.ID,StringComparison.OrdinalIgnoreCase)) : null;
             string? candidate = Inventory.Candidate(p.Website,catalogRepo);
             string? repo = bound?.Repo ?? candidate;
             var source = bound ?? sources.FirstOrDefault(s => s.Repo == repo && s.PluginId == null);
-            string status = !user ? "Built-in / external / duplicate" : bound == null ?
+            string status = !user ? location.Status : bound == null ?
                 (Modified(p.ID) ? "Restart required" : source != null ? "Bind required" : "Untracked") :
                 bound.Pending != null || Modified(p.ID) ? "Restart / recovery pending" :
                 IsManaged(p,bound) ? "Managed" : bound.Adopted ? "Managed (adopted)" : "Tracked";
-            result.Add(new(p.ID,p.Name,p.Version,repo,source,user,status,catalogRepo,CandidateRepo: candidate));
+            result.Add(new(p.ID ?? "",p.Name ?? "(Unnamed plugin)",p.Version ?? "Unknown",repo,source,user,status,catalogRepo,CandidateRepo: candidate,Restriction: user ? null : location.Detail));
         }
         return result.OrderBy(p => p.Name,StringComparer.OrdinalIgnoreCase).ToList();
     }
@@ -168,7 +178,7 @@ internal sealed partial class Manager
         {
             var installed = local.SingleOrDefault(r => string.Equals(r.Id,source.PluginId,StringComparison.OrdinalIgnoreCase));
             if (installed == null) return new(name,"Not installed","Previously bound ID is not loaded · install again",70,"source");
-            if (!installed.UserPlugin) return new(installed.Name,"Blocked","Duplicate, built-in or external plugin · resolve before changing",130,"source");
+            if (!installed.UserPlugin) return new(installed.Name,"Blocked",installed.Status + " · " + installed.Detail,130,"source");
             return new(installed.Name,"Installed · " + (installed.Status == "Managed" ? "Managed" : installed.Managed ? "Managed (adopted)" : "Bound"),
                 "Installed v" + installed.Version + " · " + (installed.Status == "Managed" ? "verified package" :
                     installed.Managed ? "adopted; build unverified" : "source linked · take under management"),installed.Managed ? 60 : 100,"source");
@@ -179,7 +189,7 @@ internal sealed partial class Manager
         if (matches.Count == 1)
         {
             var row = matches[0];
-            if (!row.UserPlugin) return new(row.Name,"Blocked","Local candidate is duplicate, built-in or external",130,"source");
+            if (!row.UserPlugin) return new(row.Name,"Blocked",row.Status + " · " + row.Detail,130,"source");
             if (Modified(row.Id)) return new(row.Name,"Restart required","Local candidate changed · restart before binding",140,"restart");
             if (row.Source?.PluginId != null)
                 return new(row.Name,"Bound elsewhere","Installed v" + row.Version + " · linked to " + row.Source.Repo,135,"source");
@@ -217,13 +227,10 @@ internal sealed partial class Manager
         EnsureUserPlugin(metadata);
         if (Modified(metadata.ID)) throw new InvalidOperationException("Restart Flow Launcher first.");
         var fresh = LocalInventory().SingleOrDefault(p => p.Id == row.Id);
-        if (fresh == null || fresh.Repo != row.Repo || fresh.Source?.PluginId != null)
+        if (fresh == null || !fresh.UserPlugin || fresh.Repo != row.Repo || fresh.Source?.PluginId != null)
             throw new InvalidOperationException("The source changed. Scan again.");
         var source = fresh.Source ?? new Source(row.Repo);
-        if (selection.Release.Draft || (!source.Prerelease && (selection.Release.Prerelease || Releases.LooksPrerelease(selection.Release.Tag))) ||
-            !Releases.IsCompatible(asset.Name,architecture) ||
-            Releases.AssetFilter(source.AssetPattern) is { } filter && !filter.IsMatch(asset.Name))
-            throw new InvalidOperationException("Selected package is no longer allowed.");
+        ValidateReleaseAsset(source,selection.Release,asset);
         string raw = NewArchive(), normalized = NewArchive();
         try
         {

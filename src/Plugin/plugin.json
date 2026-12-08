@@ -4,7 +4,7 @@
   "Name": "GitHub Plugin Manager",
   "Description": "Install, track and update Flow Launcher plugins directly from GitHub Releases.",
   "Author": "lgg",
-  "Version": "1.4.2",
+  "Version": "1.4.3",
   "Language": "csharp",
   "Website": "https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager",
   "IcoPath": "Images/icon.png",
