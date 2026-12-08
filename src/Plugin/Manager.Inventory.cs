@@ -26,6 +26,61 @@ internal sealed partial class Manager
     private readonly ConcurrentDictionary<string,(Backup Receipt,string Directory,string Version)> verified = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim labelGate = new(1,1);
     private Window? managerWindow;
+    private FileSystemWatcher? packageWatcher;
+    private long packageEpoch;
+    private int refreshScheduled;
+
+    private void StartPackageWatcher()
+    {
+        if(!Directory.Exists(pluginRoot))return;
+        try
+        {
+            packageWatcher=new FileSystemWatcher(pluginRoot)
+            {
+                IncludeSubdirectories=true,
+                NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.LastWrite|NotifyFilters.Size|NotifyFilters.Attributes
+            };
+            packageWatcher.Changed+=PackageChanged;
+            packageWatcher.Created+=PackageChanged;
+            packageWatcher.Deleted+=PackageChanged;
+            packageWatcher.Renamed+=PackageChanged;
+            packageWatcher.Error+=(_,_)=>InvalidatePackageVerification();
+            packageWatcher.EnableRaisingEvents=true;
+        }
+        catch(Exception ex)
+        {
+            packageWatcher?.Dispose();packageWatcher=null;
+            api.LogWarn(nameof(Manager),"Cannot watch installed packages: "+ex.GetType().Name);
+        }
+    }
+
+    private void PackageChanged(object sender,FileSystemEventArgs args)=>InvalidatePackageVerification();
+
+    private void InvalidatePackageVerification()
+    {
+        Interlocked.Increment(ref packageEpoch);
+        verified.Clear();
+        if(Volatile.Read(ref stopped)!=0||Interlocked.Exchange(ref refreshScheduled,1)!=0)return;
+        _=RefreshAfterPackageChange();
+    }
+
+    private async Task RefreshAfterPackageChange()
+    {
+        long epoch=Volatile.Read(ref packageEpoch);
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(750),lifetime.Token);
+            epoch=Volatile.Read(ref packageEpoch);
+            await RefreshLabelsSafe();
+        }
+        catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}
+        finally
+        {
+            Interlocked.Exchange(ref refreshScheduled,0);
+            if(Volatile.Read(ref stopped)==0&&epoch!=Volatile.Read(ref packageEpoch)&&Interlocked.Exchange(ref refreshScheduled,1)==0)
+                _=RefreshAfterPackageChange();
+        }
+    }
 
     private static Backup MakeReceipt(string path, Manifest manifest) =>
         new(Path.GetFileName(path), Packages.Hash(path), manifest.Version, DateTimeOffset.UtcNow);
@@ -83,6 +138,7 @@ internal sealed partial class Manager
                     !duplicates.Contains(metadata.ID) && IsUserPlugin(metadata) && source.Receipt.Version == metadata.Version)
                     checks.Add((metadata,source));
             }
+            long epoch=Volatile.Read(ref packageEpoch);
             verified.Clear();
             foreach (var (metadata,source) in checks)
             {
@@ -91,8 +147,11 @@ internal sealed partial class Manager
                     var receipt = source.Receipt!;
                     var directory = metadata.PluginDirectory;
                     if (await Task.Run(() => Packages.MatchesDirectory(VerifiedArchive(receipt.FileName,receipt.Sha256),directory,allowDiagnosticLogs:true)) &&
-                        Store.Find(source.Repo) == source && !Modified(metadata.ID))
+                        Store.Find(source.Repo) == source && !Modified(metadata.ID) && epoch==Volatile.Read(ref packageEpoch))
+                    {
                         verified[metadata.ID] = (receipt,directory,metadata.Version);
+                        if(epoch!=Volatile.Read(ref packageEpoch))verified.TryRemove(metadata.ID,out _);
+                    }
                 }
                 catch (Exception ex) { api.LogWarn(nameof(Manager),"Cannot verify managed package " + metadata.ID + ": " + ex.GetType().Name); }
             }
@@ -213,8 +272,7 @@ internal sealed partial class Manager
 
     internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)
     {
-        List<InventoryRow> rows = [];
-        await OnUi(() => rows = LocalInventory());
+        var rows=await Task.Run(LocalInventory,token);
         using var limit = new SemaphoreSlim(4);
         var tasks = rows.Select(async row =>
         {

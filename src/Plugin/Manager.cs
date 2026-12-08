@@ -125,10 +125,15 @@ internal sealed partial class Manager
     }
 
     internal string Archives => archiveRoot;
-    internal void StartWatch() => watchTask ??= WatchLoop(lifetime.Token);
+    internal void StartWatch()
+    {
+        StartPackageWatcher();
+        watchTask ??= WatchLoop(lifetime.Token);
+    }
     internal void StopWatch()
     {
         if (Interlocked.Exchange(ref stopped, 1) != 0) return;
+        packageWatcher?.Dispose();
         lifetime.Cancel();
         RestoreLabels();
         _ = ReleaseResources();

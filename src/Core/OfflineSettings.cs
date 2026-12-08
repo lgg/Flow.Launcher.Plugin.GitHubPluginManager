@@ -33,7 +33,7 @@ public static class OfflineSettings
         while((n=input.Read(buffer))>0){if(output.Length+n>limit)throw new InvalidDataException("Offline file exceeds size limit.");output.Write(buffer,0,n);}
         return output.ToArray();
     }
-    private static void Atomic(string target,byte[] data)
+    private static void Atomic(string target,byte[] data,Action? beforeReplace=null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string temporary=target+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -41,6 +41,7 @@ public static class OfflineSettings
         {
             using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {output.Write(data);output.Flush(true);}
+            beforeReplace?.Invoke();
             File.Move(temporary,target,true);
         }
         finally{if(File.Exists(temporary))File.Delete(temporary);}
@@ -48,6 +49,28 @@ public static class OfflineSettings
     private static bool ValidHash(string? value)=>value!=null&&value.Length==64&&value.All(Uri.IsHexDigit);
     private static string? CurrentHash(string path,int limit)=>File.Exists(path)?Profiles.Hash(Read(path,limit)):null;
     private static bool EqualHash(string? a,string? b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
+
+    private static void RequireUnchanged(string target,int max,string? expected,Action ensureHostStopped)
+    {
+        ensureHostStopped();
+        if(!EqualHash(CurrentHash(target,max),expected))
+            throw new InvalidOperationException("Settings changed during the transaction: "+Path.GetFileName(target));
+    }
+
+    private static void ReplaceChecked(string target,byte[]? data,int max,string? expected,Action ensureHostStopped)
+    {
+        void Check()=>RequireUnchanged(target,max,expected,ensureHostStopped);
+        if(data==null){Check();File.Delete(target);}
+        else Atomic(target,data,Check);
+        RequireUnchanged(target,max,data==null?null:Profiles.Hash(data),ensureHostStopped);
+    }
+
+    private static void ConfirmFinalState(OfflineTransaction tx,Func<string,string> destination,bool restored,Action ensureHostStopped)
+    {
+        foreach(var change in tx.Changes)
+            RequireUnchanged(destination(change.Target),change.Target=="Settings/Settings.json"?HostSettingsLimit:Profiles.MaxFile,
+                restored?change.DesiredHash:change.OriginalHash,ensureHostStopped);
+    }
     private static string Target(OfflineFile file)
     {
         if(!Packages.SafeComponent(file.Directory)||file.Directory.Contains("GitHubPluginManager",StringComparison.OrdinalIgnoreCase))
@@ -122,8 +145,9 @@ public static class OfflineSettings
             var actual=CurrentHash(target,max);
             if(EqualHash(actual,change.OriginalHash))continue;
             if(!EqualHash(actual,change.DesiredHash))throw new InvalidOperationException("Settings changed during rollback.");
-            if(change.OriginalHash==null)File.Delete(target);else Atomic(target,Read(Local("backup/"+i+".json"),max));
+            ReplaceChecked(target,change.OriginalHash==null?null:Read(Local("backup/"+i+".json"),max),max,change.DesiredHash,ensureHostStopped);
         }
+        ConfirmFinalState(tx,Destination,false,ensureHostStopped);
         ensureHostStopped();
         WriteJson(statePath,tx with{Status="rolled back"});
         return new("Rolled back","Original settings restored. Backups retained.");
@@ -220,8 +244,9 @@ public static class OfflineSettings
                 var target=Destination(change.Target);var current=CurrentHash(target,max);
                 if(EqualHash(current,change.DesiredHash))continue;
                 if(!EqualHash(current,change.OriginalHash))throw new InvalidOperationException("Settings changed during restore.");
-                Atomic(target,Read(Local("desired/"+i+".json"),max));
+                ReplaceChecked(target,Read(Local("desired/"+i+".json"),max),max,change.OriginalHash,ensureHostStopped);
             }
+            ConfirmFinalState(tx,Destination,true,ensureHostStopped);
             ensureHostStopped();
             WriteJson(statePath,tx with{Status="complete"});
             return new("Complete","Restored "+tx.Changes.Length+" settings files; original backups retained.");
@@ -237,8 +262,9 @@ public static class OfflineSettings
                 var target=Destination(change.Target);var current=CurrentHash(target,max);
                 if(EqualHash(current,change.OriginalHash))continue;
                 if(!EqualHash(current,change.DesiredHash))throw new InvalidOperationException("External settings change prevents automatic rollback; backups retained.");
-                if(change.OriginalHash==null)File.Delete(target);else Atomic(target,Read(Local("backup/"+i+".json"),max));
+                ReplaceChecked(target,change.OriginalHash==null?null:Read(Local("backup/"+i+".json"),max),max,change.DesiredHash,ensureHostStopped);
             }
+            ConfirmFinalState(tx,Destination,false,ensureHostStopped);
             WriteJson(statePath,tx with{Status="rolled back"});
             throw;
         }
