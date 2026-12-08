@@ -110,6 +110,60 @@ public sealed class GitHubClient : IDisposable
         return result;
     }
 
+    public async Task<LoadedProfile> LoadProfileAsync(ProfileReference reference,CancellationToken token)
+    {
+        var auth = Volatile.Read(ref credentials);
+        async Task<byte[]> Read(Uri uri,int limit,CancellationToken ct)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            using var response = await GetAsync(uri,false,auth.Token,timeout.Token);
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            var bytes = await Profiles.ReadBoundedAsync(stream,limit,timeout.Token);
+            if (Volatile.Read(ref credentials) != auth) throw new InvalidOperationException("GitHub authorization changed.");
+            return bytes;
+        }
+        var repo = Repositories.Parse(reference.Repository);
+        string gitRef = reference.Ref ?? "";
+        if (gitRef.Length == 0)
+        {
+            using var metadata = JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo),Profiles.MaxJson,token));
+            if (Repositories.Parse(metadata.RootElement.GetProperty("full_name").GetString()!) != repo)
+                throw new InvalidDataException("Repository was renamed.");
+            gitRef = metadata.RootElement.GetProperty("default_branch").GetString() ?? throw new InvalidDataException("Missing default branch.");
+        }
+        using var commit = JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo+"/commits/"+Uri.EscapeDataString(gitRef)),Profiles.MaxFile,token));
+        string sha = commit.RootElement.GetProperty("sha").GetString() ?? "";
+        if (sha.Length != 40 || !sha.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid commit SHA.");
+        return await Profiles.LoadAsync(reference.Path,async (path,ct) =>
+        {
+            string encoded = string.Join('/',Profiles.Relative(path).Split('/').Select(Uri.EscapeDataString));
+            var url = new Uri("https://api.github.com/repos/"+repo+"/contents/"+encoded+"?ref="+sha);
+            using var content = JsonDocument.Parse(await Read(url,4*1024*1024,ct));
+            var root = content.RootElement;
+            if (root.GetProperty("type").GetString() != "file" || root.GetProperty("encoding").GetString() != "base64")
+                throw new InvalidDataException("Profile member is not a regular GitHub content file.");
+            if (root.GetProperty("size").GetInt64() > Profiles.MaxFile) throw new InvalidDataException("Profile member too large.");
+            var data = Convert.FromBase64String(root.GetProperty("content").GetString() ?? "");
+            if (data.Length > Profiles.MaxFile || data.Length != root.GetProperty("size").GetInt64())
+                throw new InvalidDataException("GitHub profile member size mismatch.");
+            return data;
+        },repo+"@"+sha,token);
+    }
+
+    public async Task<Selection?> TaggedAsync(Source source,string tag,string architecture,CancellationToken token)
+    {
+        var auth = Volatile.Read(ref credentials);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        using var response = await GetAsync(new Uri("https://api.github.com/repos/"+Repositories.Parse(source.Repo)+"/releases/tags/"+Uri.EscapeDataString(tag)),false,auth.Token,timeout.Token);
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+        var data = await Profiles.ReadBoundedAsync(stream,8*1024*1024,timeout.Token);
+        var release = JsonSerializer.Deserialize<Release>(data) ?? throw new InvalidDataException("Invalid release.");
+        if (release.Tag != tag || Volatile.Read(ref credentials) != auth) throw new InvalidDataException("Release or authorization changed.");
+        return Releases.Select([release],source,architecture);
+    }
+
     public void Invalidate(string repo)
     {
         repo = Repositories.Parse(repo);

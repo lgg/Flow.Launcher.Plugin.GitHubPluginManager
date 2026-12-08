@@ -139,6 +139,23 @@ try
     Reject(() => new StateStore(corrupt), "invalid state fails closed");
     Check(File.ReadAllText(Path.Combine(corrupt,"sources.json")) == "{invalid", "corrupt state not overwritten");
 
+    var portable = new PortableProfile(1,"Portable",[new("fixture","Fixture","github",valid.ID,source.Repo,"latest","managed")]);
+    Check(Profiles.Parse(Profiles.Serialize(portable)).Plugins.Single().Repository == source.Repo,"profile round trip");
+    Reject(()=>Profiles.Parse(Encoding.UTF8.GetBytes("{\"schemaVersion\":1,\"schemaVersion\":1,\"name\":\"x\",\"plugins\":[]}")),"profile duplicate JSON members");
+    Reject(()=>Profiles.Validate(portable with { Plugins = [portable.Plugins[0],portable.Plugins[0]] }),"duplicate profile entries");
+    Reject(()=>Profiles.Relative("../outside.json"),"profile traversal");
+    Reject(()=>Profiles.ValidateSettingsTarget("tokens.json"),"profile credential filename");
+    var secretBytes = Encoding.UTF8.GetBytes("{\"password\":\"hidden\"}");
+    Reject(()=>Profiles.ValidateSettingsBytes(secretBytes,Profiles.Hash(secretBytes)),"profile credential field");
+    Check(ProfileReference.Parse("owner/repo@feature/test:profiles/desktop.json").Ref == "feature/test","explicit slash branch");
+    var baseProfile = portable with { Name = "Base" };
+    var overrideProfile = portable with { Name = "Desktop",Extends = ["base.json"],Plugins = [portable.Plugins[0] with { Version = "v2.0.0" }] };
+    var documents = new Dictionary<string,byte[]> { ["base.json"] = Profiles.Serialize(baseProfile), ["flow-profile.json"] = Profiles.Serialize(overrideProfile) };
+    var merged = await Profiles.LoadAsync("flow-profile.json",(path,_)=>Task.FromResult(documents[path]),"fixture",default);
+    Check(merged.Profile.Plugins.Single().Version == "v2.0.0","profile override");
+    var bundlePath = PathFor("profile.zip");
+    Profiles.Export(bundlePath,merged);
+    Check((await Profiles.LoadLocalAsync(bundlePath,default)).Profile.Plugins.Single().Version == "v2.0.0","portable ZIP round trip");
     // Exercise HTTP through an injected handler, including real serialized release payloads.
     byte[] bytes = Encoding.UTF8.GetBytes("release bytes");
     string digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
