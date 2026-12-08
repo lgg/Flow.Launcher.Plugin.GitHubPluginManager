@@ -28,13 +28,16 @@ internal sealed partial class Manager
             op.Package.Kind is not ("install" or "update")||op.Package.Prior!=null||op.Package.AwaitingRestart||op.Package.RestoreOriginal||op.Package.OriginalDirectory!=null||
             BuiltInIds.Contains(id)||string.Equals(id,ownId,StringComparison.OrdinalIgnoreCase)||
             !Uri.TryCreate(op.DownloadUrl,UriKind.Absolute,out var url)||url.Scheme!="https"||url.UserInfo.Length!=0||!url.IsDefaultPort||
-            Versions.Parse(op.Package.Version)==null||
+            !ValidNativeArchive(op.Package.FileName,op.Package.Sha256)||Versions.Parse(op.Package.Version)==null||
             (op.Package.Kind=="update"&&(op.Original==null||string.IsNullOrEmpty(op.OriginalDirectory)||!Packages.SafeComponent(op.OriginalDirectory)||
-                Versions.Parse(op.Original.Version) is not { } originalVersion || Versions.Parse(op.Package.Version)!<=originalVersion))||
+                !ValidNativeArchive(op.Original.FileName,op.Original.Sha256)||Versions.Parse(op.Original.Version) is not { } originalVersion || Versions.Parse(op.Package.Version)!<=originalVersion))||
             (op.Package.Kind=="install"&&(op.Original!=null||op.OriginalDirectory!=null||op.RestoreOriginal)))
             throw new InvalidDataException("Invalid native recovery journal.");
         return op;
     }
+
+    private static bool ValidNativeArchive(string? name,string? hash)=>name!=null&&name.EndsWith(".zip",StringComparison.Ordinal)&&
+        Guid.TryParseExact(name[..^4],"N",out _)&&hash is {Length:64}&&hash.All(Uri.IsHexDigit);
 
     internal sealed record NativeJournalEntry(string FileName,NativeOperation? Operation,string? Error);
 

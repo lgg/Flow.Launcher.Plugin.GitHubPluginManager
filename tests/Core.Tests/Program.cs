@@ -445,7 +445,29 @@ try
     File.WriteAllText(Path.Combine(diagnosticDir,"runtime.log"),"diagnostic");
     Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed) &&
         Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"only explicit diagnostic-log policy permits extra logs");
+    string runtimeLog=Path.Combine(diagnosticDir,"runtime.log");
+    string packagedLog=Path.Combine(diagnosticDir,"packaged.log");
+    File.WriteAllText(packagedLog,"known release member");
+    Packages.BackupDirectory(installed,PathFor("with-packaged-log.zip"));
+    Packages.Normalize(PathFor("with-packaged-log.zip"),PathFor("with-packaged-log-normalized.zip"));
+    using(var reference=ZipFile.Open(PathFor("known-logs.zip"),ZipArchiveMode.Create))
+    {
+        using var writer=new StreamWriter(reference.CreateEntry("logs/packaged.log").Open());
+        writer.Write("known release member");
+    }
+    Packages.BackupDirectory(installed,PathFor("diagnostic-backup.zip"),omitDiagnosticLogs:true,referenceArchive:PathFor("known-logs.zip"));
+    Packages.Normalize(PathFor("diagnostic-backup.zip"),PathFor("diagnostic-backup-normalized.zip"));
+    using(var saved=ZipFile.OpenRead(PathFor("diagnostic-backup-normalized.zip")))
+        Check(saved.GetEntry("logs/runtime.log")==null&&saved.GetEntry("logs/packaged.log")!=null,"backup excludes permitted runtime logs but preserves known package members");
+    File.AppendAllText(runtimeLog,"more diagnostic output");
+    Check(Packages.MatchesDirectory(PathFor("diagnostic-backup-normalized.zip"),installed,allowDiagnosticLogs:true),"diagnostic append does not invalidate the backed-up payload");
+    File.AppendAllText(packagedLog,"changed");
+    Check(!Packages.MatchesDirectory(PathFor("diagnostic-backup-normalized.zip"),installed,allowDiagnosticLogs:true),"archived log still requires an exact match");
+    File.Delete(packagedLog);
     File.WriteAllBytes(Path.Combine(diagnosticDir,"disguised.log"),new byte[]{0x4d,0x5a,0,0});
+    Packages.BackupDirectory(installed,PathFor("binary-log-backup.zip"),omitDiagnosticLogs:true);
+    using(var saved=ZipFile.OpenRead(PathFor("binary-log-backup.zip")))
+        Check(saved.GetEntry("logs/disguised.log")!=null,"binary file disguised as log is never omitted from backup");
     Check(!Packages.MatchesDirectory(PathFor("backup-normalized.zip"),installed,allowDiagnosticLogs:true),"binary payload disguised as a diagnostic log is rejected");
     File.Delete(Path.Combine(diagnosticDir,"disguised.log"));
     File.WriteAllText(Path.Combine(diagnosticDir,"extra.dll"),"unexpected code");

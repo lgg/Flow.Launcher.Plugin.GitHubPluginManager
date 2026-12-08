@@ -290,9 +290,17 @@ try
     await Reject(()=>manager.Apply(repo,v2.Release,v2.Asset,false),"clean host rejection is reported");
     Check(manager.Require(repo)==beforeUpdate && manager.Installed(id)?.Version=="1.0.0","clean failure restores the exact source binding");
     flow.FailUpdate=false;
+    string activeLogs=Path.Combine(installedFixture.PluginDirectory,"logs");
+    Directory.CreateDirectory(activeLogs);
+    string activeLog=Path.Combine(activeLogs,"runtime.log");
+    File.WriteAllText(activeLog,"first line");
     flow.PartialUpdate=true;
     await Reject(()=>manager.Apply(repo,v2.Release,v2.Asset,false),"partial host update is reported");
     var pendingUpdate=manager.Require(repo);
+    Check(pendingUpdate.Backup?.AllowDiagnosticLogs==true,"new backup records its diagnostic policy");
+    using(var saved=ZipFile.OpenRead(Path.Combine(manager.Archives,pendingUpdate.Backup!.FileName)))
+        Check(saved.GetEntry("logs/runtime.log")==null,"live diagnostic output is not part of package backup");
+    File.AppendAllText(activeLog,"second line");
     Check(pendingUpdate.Pending?.Kind=="update" && pendingUpdate.Backup!=null &&
         File.Exists(Path.Combine(manager.Archives,pendingUpdate.Pending.FileName)),"partial update retains both packages and recovery journal");
     await Reject(()=>manager.Cancel(repo),"cannot discard partial update with new files");
@@ -596,6 +604,17 @@ try
     var invalidNativeJournal=Path.Combine(profile,"Settings","portable-profiles","native-aabbccdd-corrupt-fixture.json");
     File.WriteAllText(invalidNativeJournal,"null");
     await Reject(()=>Task.Run(()=>manager.NativePendingFor("aabbccdd-corrupt-fixture")),"null journal fails closed");
+    using(var nativeLauncher=new Main(context,new Manager(context,github)))
+    {
+        foreach(var command in new[]{"native-resume","native-cancel","native-recover"})
+        {
+            var query=new Query{ActionKeyword="ghpm"};
+            typeof(Query).GetProperty(nameof(Query.Search))!.SetValue(query,command);
+            var rows=await nativeLauncher.QueryAsync(query,default);
+            Check(rows.Any(x=>x.Title.Contains(nativeId))&&rows.Any(x=>x.Title.Contains("Invalid native journal")),
+                "native command lists valid operations alongside the corrupt journal diagnostic: "+command);
+        }
+    }
     flow.Restart();await manager.ReconcileAfterStartup();
     Check(manager.NativePendingFor(nativeId)==null&&manager.Require("owner/profileplugin").Pending==null&&File.Exists(invalidNativeJournal),"startup verifies valid journals without deleting corrupt journals");
     File.Delete(invalidNativeJournal);
@@ -612,9 +631,15 @@ try
     var nativeProfile=new PortableProfile(1,"Native update",[new("native","NativeFixture","store",nativeId,Version:"latest")]);
     var nativeBundle=new LoadedProfile(nativeProfile,new Dictionary<string,byte[]>(),"native-test");
     var nativePlan=await manager.PlanProfile(nativeProfile,default);
+    var nativeLogs=Path.Combine(manager.Installed(nativeId)!.PluginDirectory,"logs");
+    Directory.CreateDirectory(nativeLogs);
+    var nativeLog=Path.Combine(nativeLogs,"activity.log");
+    File.WriteAllText(nativeLog,"first line");
     flow.PartialUpdate=true;
     var nativeFailure=await manager.ApplyProfile(nativeBundle,nativePlan.Where(x=>x.Allowed).ToArray(),_=>{},default);
     Check(nativeFailure.Any(x=>x.Status=="Failed")&&manager.NativePendingFor(nativeId)?.Package.Kind=="update","native partial update persists recovery journal");
+    Check(manager.NativePendingFor(nativeId)?.Original?.AllowDiagnosticLogs==true,"native backup records diagnostic policy");
+    File.AppendAllText(nativeLog,"second line");
     flow.PartialUpdate=false;
     await Reject(()=>manager.CancelNative(nativeId),"native cancellation blocks conflicting target");
     Directory.Delete(Path.Combine(profile,"Plugins","NativeFixture-2.0.0"),true);
@@ -832,6 +857,33 @@ try
         Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check needs refresh" &&
             !flow.Installed.ContainsKey("9f8d7a4c-59e4-49d5-a6d1-6a38f8b4e918"),
             "already displayed stale result cannot install an outdated selection");
+        flow.ReviewNotification=null;
+        var boundSource=manager.Require("owner/profileplugin");
+        var boundMetadata=manager.Installed(githubId)!;
+        Check(manager.IsManaged(boundMetadata,boundSource),"bound review starts with a verified receipt");
+        string boundDll=Path.Combine(boundMetadata.PluginDirectory,"Fixture.dll");
+        string originalPayload=File.ReadAllText(boundDll);
+        string initialInput=manager.ReviewLocalState(boundSource);
+        string initialPresentation=manager.ReviewLocalState(boundSource,includePresentation:true);
+        File.AppendAllText(boundDll,"modified since last verification");
+        var boundQuery=LauncherQuery("source "+boundSource.Repo);
+        flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (await launcher.QueryAsync(boundQuery,default)).Single().Action!(null!);
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete",
+            "review that discovers changed package bytes completes instead of invalidating itself");
+        Check(manager.ReviewLocalState(boundSource)==initialInput&&
+            manager.ReviewLocalState(boundSource,includePresentation:true)!=initialPresentation&&
+            (await launcher.QueryAsync(boundQuery,default)).Any(x=>x.Title.Contains("Installed · Bound")),
+            "derived verification status is published without changing the review input key");
+        File.WriteAllText(boundDll,originalPayload);
+        Check(manager.IsManaged(boundMetadata,boundSource),"full verification detects repaired payload");
+        var repairedReview=await launcher.QueryAsync(boundQuery,default);
+        Check(repairedReview.Single().Title=="Refresh local results","later presentation change invalidates completed rows");
+        flow.ReviewNotification=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        repairedReview.Single().Action!(null!);
+        Check(await flow.ReviewNotification.Task.WaitAsync(TimeSpan.FromSeconds(10))=="GitHub check complete"&&
+            (await launcher.QueryAsync(boundQuery,default)).Any(x=>x.Title.Contains("Installed · Managed")),
+            "local-only refresh publishes repaired verification status");
         flow.ReviewNotification=null;
         var labelSemaphore=(SemaphoreSlim)typeof(Manager).GetField("labelGate",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(manager)!;
         await labelSemaphore.WaitAsync();

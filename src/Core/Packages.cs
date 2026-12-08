@@ -303,6 +303,7 @@ public static class Packages
     public static void BackupDirectory(string directory, string output,bool omitDiagnosticLogs=false,string? referenceArchive=null)
     {
         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
+        if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Backup contains a directory link.");
         long total = 0,diagnosticBytes=0;
         int count = 0;
         var preserve=new HashSet<string>(StringComparer.OrdinalIgnoreCase);

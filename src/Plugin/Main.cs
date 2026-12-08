@@ -554,7 +554,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                         if (!IsCurrent(key) || current?.IsCompletedSuccessfully != true ||
                             !ReferenceEquals(current.Result,results)||!CurrentPresentation(key,results))
                         {
-                            NotifyInvalidated(keyword,key,publish:current==null);
+                            NotifyInvalidated(keyword,key,publish:current==null||current.IsCompletedSuccessfully&&ReferenceEquals(current.Result,results)&&!CurrentPresentation(key,results));
                             return false;
                         }
                         return action(actionContext);
