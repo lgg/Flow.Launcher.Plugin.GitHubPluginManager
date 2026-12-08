@@ -473,6 +473,16 @@ try
     Check(Inventory.Annotate(null,true,true) == Inventory.ManagedLabel,"verified annotation takes precedence");
     store.SetLabels(false);
     Check(!new StateStore(storePath).ShowLabels,"label preference persists");
+    var preferencesBefore=store.PortablePreferences();
+    var preferencesHash=Profiles.Hash(PortableAssets.SerializePreferences(preferencesBefore));
+    var sourcesBeforePreferences=store.Snapshot().ToArray();
+    var preferencesAfter=new PortableAssets.ManagerPreferences(!preferencesBefore.Watch,!preferencesBefore.ShowLabels);
+    Check(!store.TrySetPortablePreferences(preferencesAfter,new string('0',64))&&store.PortablePreferences()==preferencesBefore,
+        "stale manager preferences cannot overwrite current state");
+    Check(store.TrySetPortablePreferences(preferencesAfter,preferencesHash)&&
+        new StateStore(storePath).PortablePreferences()==preferencesAfter&&store.Snapshot().SequenceEqual(sourcesBeforePreferences),
+        "atomic manager preferences write preserves source records");
+    store.SetPortablePreferences(preferencesBefore);
     int repoRequests = 0;
     using (var client = new GitHubClient(new FakeHandler(req =>
     {

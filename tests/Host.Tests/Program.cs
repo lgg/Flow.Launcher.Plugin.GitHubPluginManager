@@ -285,6 +285,17 @@ try
     Check(!File.ReadAllText(Path.Combine(profile,"Settings","sources.json")).Contains(token),"token not in source JSON");
     manager = new Manager(context,github);
     Check(manager.HasToken,"token loaded after restart");
+    var tokenBeforePreferences=File.ReadAllBytes(tokenFile);
+    var authenticatedSources=manager.Store.Snapshot().ToArray();
+    var authenticatedPreferences=manager.Store.PortablePreferences();
+    var authenticatedAction=(await manager.PlanProfile(selfProfile,default)).Single(s=>s.Plugin.Key==selfEntry.Key);
+    Check(authenticatedAction.Action=="Review manager settings","manager preferences can be reviewed while authenticated");
+    var authenticatedResult=await manager.ApplyProfile(selfBundle,[authenticatedAction],_=>{},default);
+    Check(authenticatedResult.Single().Status=="Applied"&&manager.HasToken&&
+        tokenBeforePreferences.SequenceEqual(File.ReadAllBytes(tokenFile))&&vault.Read()==token&&
+        authenticatedSources.SequenceEqual(manager.Store.Snapshot()),
+        "applying manager preferences preserves encrypted credentials and all existing source records");
+    manager.Store.SetPortablePreferences(authenticatedPreferences);
     await manager.ClearToken();
     Check(!manager.HasToken && !File.Exists(tokenFile),"token removed from memory and disk");
 
