@@ -5,12 +5,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>1.5.1</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 lgg</Copyright>
     <AssemblyName>Flow.Launcher.Plugin.GitHubPluginManager</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Flow.Launcher.Plugin" Version="5.2.0" PrivateAssets="all" ExcludeAssets="runtime" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
     <ProjectReference Include="../Core/Core.csproj" />
+    <None Include="../../LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Images/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

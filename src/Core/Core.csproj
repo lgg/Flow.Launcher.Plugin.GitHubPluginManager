@@ -5,5 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>GitHubPluginManager.Core</AssemblyName>
     <Version>1.5.1</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 lgg</Copyright>
   </PropertyGroup>
 </Project>

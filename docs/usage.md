@@ -8,6 +8,13 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 | --- | --- |
 | ghpm | Command menu |
 | ghpm gui | Open the visual manager |
+| ghpm export | Open portable profile export and discover available settings |
+| ghpm profile | Open profile import and comparison |
+| ghpm profile import | Open profile import |
+| ghpm profile check | Compare the current profile |
+| ghpm profile apply | Open reviewed profile application |
+| ghpm profile resume | Resume the last profile application |
+| ghpm profile saved | Open saved profile references |
 | ghpm installed [search] | List all loaded plugins |
 | ghpm forks [search] | Scan repository metadata and list confirmed GitHub forks |
 | ghpm untracked [search] | List untracked installed user plugins |
@@ -25,6 +32,9 @@ The default action keyword is `ghpm`. You can change it in Flow Launcher setting
 | ghpm prerelease owner/repo on/off | Opt in/out of beta and prerelease tags per source |
 | ghpm asset owner/repo REGEX | Filter ZIP filenames using a case-insensitive regular expression |
 | ghpm asset owner/repo clear | Clear the filter |
+| ghpm version owner/repo TAG | Pin an exact release tag; use latest to clear |
+| ghpm bind owner/repo | Verify and link an installed plugin without reinstalling |
+| ghpm adopt owner/repo | Accept an installed build for future managed updates |
 | ghpm replace owner/repo | Explicitly replace with an equal/older fork release |
 | ghpm rollback owner/repo | Restore the last saved package, including a different build with the same version |
 | ghpm resume owner/repo | Install the staged replacement/rollback after restarting |
@@ -84,7 +94,7 @@ A normal update uses the host's supported update API and leaves the plugin's sep
 - Public repositories work anonymously. Private repositories require a PAT with appropriate access; authenticated requests use GitHub's applicable rate limits. HTTP failures are surfaced separately from no releases.
 - Downloads are restricted to the selected repository's GitHub Release URLs, its authenticated asset API, and GitHub's release asset hosts. Size and published SHA-256 digest are verified when a digest is provided. A digest is not a signature or proof that the publisher is trustworthy.
 - ZIPs are validated and normalized before passing them to Flow: one manifest, safe paths, no traversal/links/device names/duplicate entries, bounded expanded bytes, expected plugin executable and icon, numeric manifest version and stable ID. A single wrapper folder is accepted.
-- The manager never edits loaded plugin DLLs, never manages built-in plugins, refuses target-folder collisions and redirected user plugin directories, and refuses duplicate bindings.
+- The manager never edits loaded plugin DLLs, never installs, updates or replaces built-in plugin binaries, refuses target-folder collisions and redirected user plugin directories, and refuses duplicate bindings.
 - Plugin code is trusted only by the user. Inspect the repository, release and manifest before approving it. Backups protect binary files; they are not a full system snapshot.
 - Flow's native installer controls minimum host version prompts, final filesystem installation and settings. If it refuses installation, the manager reports the error and retains backups.
 

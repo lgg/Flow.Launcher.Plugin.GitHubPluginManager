@@ -8,6 +8,8 @@
     <PublishSingleFile>true</PublishSingleFile>
     <DebugType>none</DebugType>
     <Version>1.5.1</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 lgg</Copyright>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../Core/Core.csproj"/></ItemGroup>
 </Project>

@@ -29,7 +29,7 @@ See the [JSON schema](profile.schema.json) and [example](examples/flow-profile.j
 - `schemaVersion: 1`, `name`, `plugins` are required. Each entry has a stable `key`, display `name`, source and actual plugin ID. GitHub track-only entries may omit ID and use `install: false`.
 - `store`: install/update from the native catalog by exact ID. Explicit numeric Store versions must be available in the catalog or already installed. No replacement of a bound GitHub fork.
 - `github`: normalized repository, `version: "latest"` or exact release tag, optional prerelease/assetPattern, and management intent (track, bind, managed). Tag pins persist in the manager; change via `ghpm version owner/repo latest` or source settings. Actual package ID and version are validated. Numeric tags must agree with the manifest for explicit pins.
-- `builtin`: preferences only, never install. `manual`: unsupported/unconfirmed source, no mutation.
+- `builtin`: preferences only, never install. `manual`: unconfirmed source; never install or update binaries. Selected settings can be restored only for an already installed, supported plugin with the matching ID.
 - `enabled`, `actionKeywords`: optional; missing means leave unchanged. Shared keyword conflicts are surfaced rather than silently reassigned. Plugins owning their own keyword panel use plugin settings instead.
 - `settings`: an array of objects with relative `path` (bundle member), relative `target` (within the plugin settings directory), and SHA-256 `sha256`. `settingsMode` is none, settings or custom. `settingsVersion` records the originating plugin version; major mismatches are blocked.
 
