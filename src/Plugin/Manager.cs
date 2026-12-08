@@ -210,9 +210,9 @@ internal sealed partial class Manager
     }
     internal Source Require(string repo) => Store.Find(repo) ?? throw new InvalidOperationException("Track this repository first with ghpm add.");
 
-    internal async Task Run(Func<Task> action)
+    internal async Task Run(Func<Task> action,bool refreshLabels=true)
     {
-        try { await RunChecked(action); }
+        try { await RunChecked(action,refreshLabels); }
         catch (Exception ex)
         {
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);

@@ -889,6 +889,12 @@ try
         await labelSemaphore.WaitAsync();
         try
         {
+            int catalogReads=flow.CatalogReads,pluginReads=flow.PluginReads;
+            var policies=await launcher.QueryAsync(LauncherQuery("version"),default).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(policies.Any(x=>x.SubTitle.Contains(reviewRepo))&&flow.CatalogReads==catalogReads&&flow.PluginReads==pluginReads,"version picker reads only tracked sources, no host inventory");
+            var policy=await launcher.QueryAsync(LauncherQuery("version "+reviewRepo+" latest"),default).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(policy.Single().Title=="Save release policy","version policy action available during label scan");
+            await manager.Run(()=>manager.Configure(reviewRepo,releaseTag:null,changeTag:true),refreshLabels:false).WaitAsync(TimeSpan.FromSeconds(3));
             await manager.TrackForReview("owner/independent-tracking").WaitAsync(TimeSpan.FromSeconds(3));
             Check(manager.Store.Find("owner/independent-tracking")!=null,"tracking new repository does not wait for label verification");
         }
@@ -910,6 +916,8 @@ public class FakeFlow : DispatchProxy
     public bool PartialUpdate;
     public TaskCompletionSource<string>? ReviewNotification;
     public List<UserPlugin> Catalog { get; } = [];
+    public int CatalogReads;
+    public int PluginReads;
     public Dictionary<string,byte[]> StoreDownloads {get;}=new(StringComparer.Ordinal);
     public List<PluginMetadata> AdditionalLoaded { get; } = [];
     public Dictionary<string,PluginMetadata> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -944,7 +952,7 @@ public class FakeFlow : DispatchProxy
         switch (method!.Name)
         {
             case "GetDataDirectory": return Profile;
-            case "GetPluginManifest": return Catalog.ToArray();
+            case "GetPluginManifest": Interlocked.Increment(ref CatalogReads);return Catalog.ToArray();
             case "UpdatePluginManifestAsync": return Task.FromResult(true);
             case "HttpGetStreamAsync": return Task.FromResult<Stream>(new MemoryStream(StoreDownloads[(string)args[0]!]));
             case "AddActionKeyword":
@@ -952,6 +960,7 @@ public class FakeFlow : DispatchProxy
             case "RemoveActionKeyword":
                 var removed=Installed[(string)args[0]!];removed.ActionKeywords?.Remove((string)args[1]!);return null;
             case "GetAllPlugins":
+                Interlocked.Increment(ref PluginReads);
                 return Installed.Values.Concat(AdditionalLoaded).Select(m =>
                 {
                     var pair = new PluginPair();
