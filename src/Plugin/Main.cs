@@ -147,6 +147,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     }
                     return Review(query,token,keyword,command + " " + sourceRepo,source,
                         ct => SourceResults(keyword,sourceRepo,command,ct));
+                case "native-resume":
+                case "native-cancel":
+                case "native-recover":
+                    if(arg.Length==0)
+                        return manager.NativeOperations().Select(n=>Navigate(keyword,n.Package.PluginId+" · "+n.Package.Kind+" "+n.Package.Version,
+                            "Saved native package",command+" "+n.Package.PluginId,100)).DefaultIfEmpty(Info("No pending native operations","")).ToList();
+                    return [Run(command=="native-resume"?"Resume native package":command=="native-cancel"?"Cancel native operation":"Recover original native package",
+                        arg,()=>command=="native-resume"?manager.ResumeNative(arg):command=="native-cancel"?manager.CancelNative(arg):manager.RecoverNative(arg))];
                 case "remove":
                 case "rollback":
                 case "resume":
@@ -236,7 +244,10 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             ("install ", "Install from a repository", "Review and choose a release ZIP."),
             ("replace ", "Replace with a fork", "Explicit equal/older version replacement, with backup and two restarts."),
             ("rollback ", "Rollback", "Restore the previously backed-up package."),
-            ("resume ", "Resume rollback / replacement", "Install a pending package after restart."),
+            ("resume ", "Resume GitHub operation", "Install or verify a pending package after restart."),
+            ("native-resume ", "Resume native Store operation", "Review and resume a saved native package."),
+            ("native-cancel ", "Cancel native Store operation", "Clear only when original state is intact."),
+            ("native-recover ", "Recover native Store backup", "Restore the original saved package if both directories are absent."),
             ("recover ", "Recover original backup", "Restore the original package if a pending operation cannot finish."),
             ("prerelease ", "Prerelease channel", "Enable or disable prereleases per repository."),
             ("asset ", "Asset filter", "Select release ZIPs by a bounded regular expression."),

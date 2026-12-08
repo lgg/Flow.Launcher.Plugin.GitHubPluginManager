@@ -33,6 +33,7 @@ internal sealed partial class Manager
         {
             if (!await api.UpdatePluginAsync(existing,ToUserPlugin(manifest,staged.Repo,package),package))
                 throw new InvalidOperationException("Flow rejected the update.");
+            await VerifyStagedPackage(manifest,package);
         }
         catch (Exception ex)
         {
@@ -50,12 +51,13 @@ internal sealed partial class Manager
         if (notify) RestartNotice("Update ready",manifest.Name + " " + manifest.Version);
     }
 
-    private void CompleteInitialInstall(Source staged,Manifest manifest,string package,bool notify)
+    private async Task CompleteInitialInstall(Source staged,Manifest manifest,string package,bool notify)
     {
         try
         {
             if (!api.InstallPlugin(ToUserPlugin(manifest,staged.Repo,package),package))
                 throw new InvalidOperationException("Flow rejected installation.");
+            await VerifyStagedPackage(manifest,package);
         }
         catch (Exception ex)
         {
@@ -90,7 +92,7 @@ internal sealed partial class Manager
                 return;
             }
             EnsureDestinationAvailable(manifest);
-            CompleteInitialInstall(source,manifest,input,true);
+            await CompleteInitialInstall(source,manifest,input,true);
         }
         finally { DeleteTemporary(normalized); }
     }

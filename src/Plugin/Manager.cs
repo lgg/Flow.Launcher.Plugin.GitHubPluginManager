@@ -487,7 +487,7 @@ internal sealed partial class Manager
                 Store.Put(staged);
                 string package = normalized;
                 normalized = "";
-                CompleteInitialInstall(staged,manifest,package,notify);
+                await CompleteInitialInstall(staged,manifest,package,notify);
             }
             return true;
         }
@@ -536,6 +536,7 @@ internal sealed partial class Manager
         if (string.Equals(manifest.ID, ownId, StringComparison.OrdinalIgnoreCase) && source.Repo != SelfRepo)
             throw new InvalidOperationException("The manager can only update itself from its official repository.");
         if (BuiltInIds.Contains(manifest.ID)) throw new InvalidOperationException("Built-in Flow Launcher plugins cannot be managed here.");
+        if(NativePendingFor(manifest.ID)!=null)throw new InvalidOperationException("This plugin has a pending native Store operation. Resolve it first.");
         if (source.PluginId != null && !string.Equals(source.PluginId, manifest.ID, StringComparison.Ordinal))
             throw new InvalidDataException("Package ID differs from the pinned plugin ID. No files were installed.");
         if (Store.Snapshot().Any(s => s.Repo != source.Repo && string.Equals(s.PluginId, manifest.ID, StringComparison.OrdinalIgnoreCase)))

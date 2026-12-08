@@ -85,6 +85,11 @@ internal sealed partial class Manager
     private async Task<string?> ExecuteProfileStep(ProfileStep step,CancellationToken token)
     {
         var entry = step.Plugin;
+        if (step.Action=="Resume Store operation")
+        {
+            await ResumeNative(entry.Id!);
+            return "Saved native package checked or staged; restart and compare again.";
+        }
         if (step.Action is "Install from Store" or "Update from Store")
         {
             await InstallStore(entry,step.Catalog!,step.Action=="Update from Store",token);
@@ -134,6 +139,7 @@ internal sealed partial class Manager
     private async Task InstallStore(ProfilePlugin entry,UserPlugin reviewed,bool update,CancellationToken token)
     {
         var item = StoreCatalog(entry.Id!);
+        if(NativePendingFor(entry.Id!)!=null)throw new InvalidOperationException("Resolve the pending native operation first.");
         var existing=Installed(entry.Id);
         if (!SameCatalog(item,reviewed)||(existing!=null)!=update||Modified(entry.Id) ||
             Store.Snapshot().Any(s=>string.Equals(s.PluginId,entry.Id,StringComparison.OrdinalIgnoreCase)))
@@ -171,31 +177,28 @@ internal sealed partial class Manager
             if ((fresh!=null)!=update || Modified(entry.Id) || !SameCatalog(item,StoreCatalog(entry.Id!)) ||
                 update&&(fresh!.Version!=existing!.Version||fresh.PluginDirectory!=existing.PluginDirectory||!SameStoreSource(fresh,item)))
                 throw new InvalidOperationException("Plugin installation state changed.");
-            // Build our own UserPlugin instance from validated catalog/manifest metadata, preserving native source identity.
-            var package=new UserPlugin { ID=manifest.ID,Name=manifest.Name,Version=manifest.Version,Language=manifest.Language,
-                Author=item.Author,Description=item.Description,Website=item.Website,UrlSourceCode=item.UrlSourceCode,UrlDownload=item.UrlDownload,
-                IcoPath=manifest.IcoPath,MinimumAppVersion=manifest.MinimumAppVersion??"",LocalInstallPath=normalized };
+            Backup? backup=null;
+            string? originalDirectory=null;
             if(update)
             {
                 EnsureUserPlugin(fresh!);
-                var backup=await MakeBackup(fresh!);
+                backup=await MakeBackup(fresh!);
+                originalDirectory=Path.GetFileName(Path.TrimEndingDirectorySeparator(fresh!.PluginDirectory));
                 timeout.Token.ThrowIfCancellationRequested();
-                EnsureDestinationAvailable(manifest);
-                try
-                {
-                    if(!await api.UpdatePluginAsync(fresh!,package,normalized))
-                        throw new InvalidOperationException("Flow rejected Store update.");
-                }
-                catch(Exception ex)
-                {
-                    string retained = normalized;
-                    normalized = "";
-                    throw new InvalidOperationException("Store update failed; Flow may have partially applied it. Original backup: " +
-                        backup.FileName + "; validated new package: " + Path.GetFileName(retained) +
-                        ". Both are retained in the manager archive folder. Inspect the installation before retrying.",ex);
-                }
+                var current=Installed(entry.Id);
+                if(current==null||current.Version!=fresh.Version||current.PluginDirectory!=fresh.PluginDirectory||
+                    Modified(entry.Id)||!SameCatalog(item,StoreCatalog(entry.Id!)))
+                    throw new InvalidOperationException("Native plugin changed while preparing backup.");
+                EnsureUserPlugin(current);
+                fresh=current;
             }
-            else if(!api.InstallPlugin(package,normalized))throw new InvalidOperationException("Flow Launcher refused native Store installation.");
+            EnsureDestinationAvailable(manifest);
+            var pending=new NativeOperation(ToPending(normalized,manifest,update?"update":"install"),backup,originalDirectory,
+                item.Website,item.UrlSourceCode,item.UrlDownload,item.Author,item.Description);
+            SaveNativeOperation(pending);
+            string retained=normalized;
+            normalized="";
+            await CompleteNativeOperation(pending,manifest,fresh,retained);
         }
         finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
     }
