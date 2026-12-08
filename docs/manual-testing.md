@@ -29,3 +29,5 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - Resize the manager from wide to narrow; inspect list/details reflow, independent scroll areas, keyboard focus, empty search, batch release results, and switching to Settings without losing the selection.
 
 - Add an already-installed repository without binding, run ghpm list, confirm Bind required and installed version appear. Select it and verify bind-only does not install a newer ZIP. Add a different fork URL and verify unknown installation status until its package ID is checked. Confirm duplicate bindings are refused, missing plugins are not installed by bind, and restart/recovery states remain prominent.
+
+- Bind a local plugin and then select Install / update with the same version. Accept adoption and verify no restart or installer call is needed. Verify matching files get the verified label, mismatched builds the adopted/unverified label, both appear in Managed, and tracking-only entries do not. Decline adoption and verify no state changes.

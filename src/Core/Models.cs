@@ -116,7 +116,7 @@ public static class Releases
 public sealed record Backup(string FileName, string Sha256, string Version, DateTimeOffset Created);
 public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,
-    bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null);
+    bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null, bool Adopted = false);
 public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true);
 
 public sealed class StateStore
@@ -141,7 +141,7 @@ public sealed class StateStore
     {
         if (Repositories.Parse(s.Repo) != s.Repo) return false;
         Releases.AssetFilter(s.AssetPattern);
-        return (s.PluginId == null || Packages.ValidId(s.PluginId)) &&
+        return (!s.Adopted || s.PluginId != null) && (s.PluginId == null || Packages.ValidId(s.PluginId)) &&
             (s.Backup == null || (ValidArchive(s.Backup.FileName, s.Backup.Sha256) && Versions.Parse(s.Backup.Version) != null)) &&
             (s.Receipt == null || (s.PluginId != null && ValidArchive(s.Receipt.FileName, s.Receipt.Sha256) && Versions.Parse(s.Receipt.Version) != null)) &&
             (s.Pending == null || (s.PluginId == s.Pending.PluginId && ValidArchive(s.Pending.FileName, s.Pending.Sha256) &&

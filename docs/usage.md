@@ -46,7 +46,7 @@ Importing requires a compatible release ZIP whose plugin.json ID exactly matches
 
 Use `ghpm gui` for the Plugins workspace: search/filter the list, select a plugin, check its release, then choose a ZIP and the appropriate action. Batch checks show results per row. Advanced actions are grouped separately; Settings contains authentication, notifications and backups.
 
-The description annotation uses `[Tracked by GitHub Plugin Manager]` or `[Managed by GitHub Plugin Manager]`. It is enabled by default and can be disabled in settings. Tracked means a source is bound; Managed means an installation/update performed by this version has a retained verified release package and its payload still matches the loaded directory. Old bindings and locally imported plugins are not retroactively called managed. A rollback to a local backup clears release provenance, while a replacement from a verified GitHub release retains it. Verification checks saved package SHA-256 and expected file contents; extra generated files are allowed. The retained ZIPs are local archives and may contain private binaries. No changes are made to plugin.json, version, DLL or Flow Launcher files.
+The description annotation uses `[Tracked by GitHub Plugin Manager]` or `[Managed by GitHub Plugin Manager]`. It is enabled by default and can be disabled in settings. Tracked means a source is bound; Managed means a retained release package matches the loaded directory, or the user explicitly adopted the installed build for future updates. Adopted builds without a verified match use a separate unverified annotation. Old bindings are not silently adopted. A rollback to a local backup clears release provenance, while a replacement from a verified GitHub release retains it. Verification checks saved package SHA-256 and expected file contents; extra generated files are allowed. The retained ZIPs are local archives and may contain private binaries. No changes are made to plugin.json, version, DLL or Flow Launcher files.
 
 Flow's description property does not notify existing WPF bindings when changed. Reopening settings or restarting may be required to see an updated annotation. This feature does not inject controls, modify native templates, or patch the launcher. Disabling restores the original description in memory where the annotation is still intact.
 
@@ -64,7 +64,7 @@ The official manager source is registered automatically on first startup and aft
 
 ## Forks and recovery
 
-A source is pinned to the ID read from its selected package. If the ID is already bound to another source, untrack the old source first. A newer fork build can replace the installed plugin through the normal update API. If the installed version is equal or newer, selecting an unbound source merely binds it without replacing the installed build. To actually install that equal/older fork, explicitly use **ghpm replace owner/repo**.
+A source is pinned to the ID read from its selected package. If the ID is already bound to another source, untrack the old source first. A newer fork build can replace the installed plugin through the normal update API. If the installed version is equal or newer, selecting Install / Update offers adoption without replacing the installed build. Use `ghpm adopt owner/repo` for adoption even when a newer release exists. To actually install that equal/older fork, explicitly use **ghpm replace owner/repo**.
 
 Flow Launcher rejects installing an equal/older numeric version over an installed one. This manager uses its supported uninstall/install APIs rather than modifying loaded DLLs. Replacement/rollback therefore requires two restarts:
 
@@ -92,3 +92,7 @@ A normal update uses the host's supported update API and leaves the plugin's sep
 ## Binding existing installations
 
 `ghpm list` checks local metadata without downloading releases. A matching repository URL is a candidate, not package-ID proof. A source without a known ID or local match is labelled Not bound / installation unknown, not Not installed. Select Bind required or run `ghpm bind owner/repo`, choose a ZIP and confirm its verified installed ID. Binding never installs or updates, even if the release is newer. A fork may have a different URL from the installed plugin; explicit bind can match its package ID. A plugin already linked to another source must be untracked there first.
+
+## Managed inventory filter
+
+Tracked includes all tracked sources. Managed includes verified and explicitly adopted installed plugins. Select Take under management after choosing a release ZIP, or run `ghpm adopt owner/repo`. A matching package is retained for verification; otherwise the installed build is explicitly unverified and future updates use the selected source. No installed files are modified by adoption.

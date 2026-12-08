@@ -89,7 +89,8 @@ public partial class InventoryPanel : UserControl
         (string Id,string? Repo)? key = selected == null ? null : (selected.Id, selected.Repo);
         string search = Search.Text.Trim();
         var rows = entries.Where(r =>
-            (ManagedFilter.IsChecked != true || r.Source != null) &&
+            (TrackedFilter.IsChecked != true || r.Source != null) &&
+            (ManagedFilter.IsChecked != true || r.Managed) &&
             (ForkFilter.IsChecked != true || r.Identity?.Fork == true) &&
             (UpdatesFilter.IsChecked != true || r.Repo != null && releaseStatuses.TryGetValue(r.Repo,out var releaseStatus) && releaseStatus.StartsWith("Update available",StringComparison.Ordinal)) &&
             (UntrackedFilter.IsChecked != true || r.UserPlugin && r.Source?.PluginId == null && r.Id.Length > 0) &&
@@ -103,7 +104,7 @@ public partial class InventoryPanel : UserControl
         ResultCount.Text = $"{rows.Count} shown";
         EmptyList.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Summary.Text = $"{entries.Count(r => r.Version is not ("Not installed" or "Unknown"))} installed · {manager.Store.Snapshot().Count} tracked sources · " +
-            $"{entries.Count(r => r.Status == "Managed")} verified managed · {entries.Count(r => r.Identity?.Fork == true)} detected forks";
+             $"{entries.Count(r => r.Managed)} managed ({entries.Count(r => r.Status == "Managed")} verified) · {entries.Count(r => r.Identity?.Fork == true)} detected forks";
     }
 
     private void Body_SizeChanged(object sender,SizeChangedEventArgs e)
@@ -161,7 +162,14 @@ public partial class InventoryPanel : UserControl
         ImportButton.Visibility = selected?.Source == null && selected?.Id.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         BindButton.Visibility = selected?.Source is { PluginId: null } ? Visibility.Visible : Visibility.Collapsed;
         BindButton.IsEnabled = !busy && source && !pending && asset && selected?.Source is { PluginId: null };
+        bool canAdopt = source && selected?.Source != null && selected.Version != "Not installed";
+        AdoptButton.Visibility = canAdopt ? Visibility.Visible : Visibility.Collapsed;
+        AdoptButton.IsEnabled = !busy && !pending && asset && canAdopt;
+        AdoptButton.Content = selected?.Managed == true ? "Verify installed build" : "Take under management";
         InstallButton.Visibility = selected?.Source != null ? Visibility.Visible : Visibility.Collapsed;
+        var currentVersion = Versions.Parse(selected?.Version);
+        var releaseVersion = Versions.Parse(selectedRelease?.Release.Tag,true);
+        InstallButton.Content = currentVersion != null && releaseVersion != null && releaseVersion <= currentVersion ? "Review / adopt package" : "Install / update";
         CheckButton.IsEnabled = !busy && source && !pending;
         ImportButton.IsEnabled = !busy && asset && selected?.CanImport == true;
         InstallButton.IsEnabled = !busy && asset && selected?.Source != null && !pending;
@@ -203,7 +211,7 @@ public partial class InventoryPanel : UserControl
         var current = Versions.Parse(row.Version);
         var target = Versions.Parse(release.Release.Tag,true);
         string state = row.Version == "Unknown" ? "Verify package ID" : row.Version == "Not installed" ? "Ready to install" : current == null || target == null ? "Inspect package" :
-            target > current ? "Update available" : "No newer release tag";
+            target > current ? "Update available" : row.Managed ? "Already managed · verify if needed" : "No newer release · take under management";
         return $"{state} · {release.Release.Tag} · {release.Assets.Count} ZIP(s)";
     }
 
@@ -254,6 +262,11 @@ public partial class InventoryPanel : UserControl
     {
         if (selected is { Source: { PluginId: null } source } row && selectedRelease is { } release && Assets.SelectedItem is Asset asset)
             await Work(_ => Mutate(() => manager.BindExisting(source.Repo,release.Release,asset,row.Id.Length == 0 ? null : row.Id)));
+    }
+    private async void Adopt_Click(object sender,RoutedEventArgs e)
+    {
+        if (selected is { Source: { } source } row && selectedRelease is { } release && Assets.SelectedItem is Asset asset)
+            await Work(_ => Mutate(() => manager.AdoptExisting(source.Repo,release.Release,asset,row.Id.Length == 0 ? null : row.Id)));
     }
     private async void Install_Click(object sender,RoutedEventArgs e) => await Apply(false);
     private async void Replace_Click(object sender,RoutedEventArgs e) => await Apply(true);

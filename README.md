@@ -68,7 +68,7 @@ Open `ghpm gui` for the dedicated manager workspace, or choose **Open manager wi
 
 Use `ghpm list` for explicit installed/bound, bind-required and unknown states. `ghpm bind owner/repo` verifies a release ZIP against a loaded plugin ID and links it without installing or updating anything.
 
-The native Plugins list can display `[Tracked by GitHub Plugin Manager]` or `[Managed by GitHub Plugin Manager]` on the description. This is a reversible in-memory annotation, not a change to the plugin's version or manifest. Existing sources from older versions are tracked until an installation performed by this version can be verified against its saved package. Reopen Flow Launcher settings or restart if an already-rendered card does not refresh.
+The native Plugins list can display `[Tracked by GitHub Plugin Manager]` or `[Managed by GitHub Plugin Manager]` on the description. This is a reversible in-memory annotation, not a change to the plugin's version or manifest. Existing sources can be adopted without reinstalling: use `ghpm adopt owner/repo` or Take under management in the window. An exact release match is verified; a different installed build is marked adopted and unverified. The Managed filter includes both. Reopen Flow Launcher settings or restart if an already-rendered card does not refresh.
 
 ## Getting started
 

@@ -30,7 +30,10 @@ public static class Inventory
 
     public const string TrackedLabel = "[Tracked by GitHub Plugin Manager]";
     public const string ManagedLabel = "[Managed by GitHub Plugin Manager]";
-    public static string Annotate(string? original, bool managed) =>
-        string.IsNullOrEmpty(original) ? (managed ? ManagedLabel : TrackedLabel) :
-        original + "\n" + (managed ? ManagedLabel : TrackedLabel);
+    public const string AdoptedLabel = "[Managed by GitHub Plugin Manager · adopted, build unverified]";
+    public static string Annotate(string? original, bool managed, bool adopted = false)
+    {
+        string label = managed ? ManagedLabel : adopted ? AdoptedLabel : TrackedLabel;
+        return string.IsNullOrEmpty(original) ? label : original + "\n" + label;
+    }
 }

@@ -10,6 +10,7 @@ namespace Flow.Launcher.Plugin.GitHubPluginManager;
 internal sealed record InventoryRow(string Id, string Name, string Version, string? Repo, Source? Source,
     bool UserPlugin, string Status, string? CatalogRepo = null, RepositoryIdentity? Identity = null, string? Error = null, string? ReleaseSummary = null, string? CandidateRepo = null)
 {
+    public bool Managed => Status is "Managed" or "Managed (adopted)";
     public string Repository => Repo ?? "No GitHub source";
     public string Kind => !UserPlugin ? "Built-in / external" : Identity == null ? "Not checked" :
         Identity.Fork ? "Fork of " + (Identity.Parent?.FullName ?? Identity.Root?.FullName ?? "another repository") : "GitHub repository";
@@ -93,7 +94,7 @@ internal sealed partial class Manager
                     var source = current.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
                     if (source == null || !IsUserPlugin(metadata)) continue;
                     var original = metadata.Description ?? "";
-                    var applied = Inventory.Annotate(original,IsManaged(metadata,source));
+                    var applied = Inventory.Annotate(original,IsManaged(metadata,source),source.Adopted);
                     labels[metadata] = (original,applied);
                     metadata.Description = applied;
                 }
@@ -149,7 +150,7 @@ internal sealed partial class Manager
             string status = !user ? "Built-in / external / duplicate" : bound == null ?
                 (Modified(p.ID) ? "Restart required" : source != null ? "Bind required" : "Untracked") :
                 bound.Pending != null || Modified(p.ID) ? "Restart / recovery pending" :
-                IsManaged(p,bound) ? "Managed" : "Tracked";
+                IsManaged(p,bound) ? "Managed" : bound.Adopted ? "Managed (adopted)" : "Tracked";
             result.Add(new(p.ID,p.Name,p.Version,repo,source,user,status,catalogRepo,CandidateRepo: candidate));
         }
         return result.OrderBy(p => p.Name,StringComparer.OrdinalIgnoreCase).ToList();
@@ -168,8 +169,9 @@ internal sealed partial class Manager
             var installed = local.SingleOrDefault(r => string.Equals(r.Id,source.PluginId,StringComparison.OrdinalIgnoreCase));
             if (installed == null) return new(name,"Not installed","Previously bound ID is not loaded · install again",70,"source");
             if (!installed.UserPlugin) return new(installed.Name,"Blocked","Duplicate, built-in or external plugin · resolve before changing",130,"source");
-            return new(installed.Name,"Installed · " + (installed.Status == "Managed" ? "Managed" : "Bound"),
-                "Installed v" + installed.Version + " · " + (installed.Status == "Managed" ? "verified package" : "source linked"),60,"source");
+            return new(installed.Name,"Installed · " + (installed.Status == "Managed" ? "Managed" : installed.Managed ? "Managed (adopted)" : "Bound"),
+                "Installed v" + installed.Version + " · " + (installed.Status == "Managed" ? "verified package" :
+                    installed.Managed ? "adopted; build unverified" : "source linked · take under management"),installed.Managed ? 60 : 100,"source");
         }
         var matches = local.Where(r => string.Equals(r.CandidateRepo,source.Repo,StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count > 1)

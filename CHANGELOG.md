@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2
+
+- Adopt already installed plugins without reinstalling or requiring a newer release, including already-bound sources.
+- Verify exact matching local release files; explicitly distinguish adopted builds whose provenance is unverified.
+- Add separate Managed filter, adoption actions in the workspace and launcher, and regression tests.
+
 ## 1.4.1
 
 - Show explicit installed, managed, bound, bind-required, unknown, missing and recovery states in launcher source lists.

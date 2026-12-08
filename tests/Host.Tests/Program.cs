@@ -218,7 +218,7 @@ try
             Check(clamped.X >= area.X && clamped.Y >= area.Y,"recover off-screen caption");
             var inventory = new InventoryPanel(manager,api);
             Check(inventory.FindName("Rows") != null && inventory.FindName("Advanced") != null &&
-                inventory.FindName("UpdatesFilter") != null,"compiled inventory contains list, updates and advanced controls");
+                inventory.FindName("UpdatesFilter") != null && inventory.FindName("TrackedFilter") != null && inventory.FindName("ManagedFilter") != null && inventory.FindName("AdoptButton") != null,"compiled inventory contains list, tracking, managed, adoption, updates and advanced controls");
             var window = new ManagerWindow(manager,api);
             Check(window.WindowStyle == WindowStyle.SingleBorderWindow && window.ResizeMode == ResizeMode.CanResize,
                 "manager uses native resizable caption");
@@ -271,6 +271,27 @@ try
     Check(manager.Installed(importId)!.Version == "1.0.0" && !flow.Modified.Contains(importId) &&
         manager.Require(importRepo).Receipt == null,"bind-only neither updates nor invents receipt");
     Check(manager.DescribeSource(manager.Require(importRepo),manager.LocalInventory()).Status == "Installed · Bound","bound installed state is explicit");
+    // Already-bound installed version can be adopted without updating or restarting.
+    flow.Consent = false;
+    Check(!await manager.AdoptExisting(importRepo,newerImport.Release,newerImport.Asset,importId),"adoption requires explicit approval");
+    Check(!manager.Require(importRepo).Adopted,"declined adoption leaves binding unchanged");
+    flow.Consent = true;
+    Check(await manager.AdoptExisting(importRepo,newerImport.Release,newerImport.Asset,importId),"newer release can adopt current build without updating");
+    Check(manager.Require(importRepo).Adopted && manager.Require(importRepo).Receipt == null &&
+        manager.Installed(importId)!.Version == "1.0.0" && !flow.Modified.Contains(importId),"unverified adoption is not a fabricated receipt");
+    await manager.RefreshLabelsSafe();
+    Check(manager.LocalInventory().Single(x => x.Id == importId).Managed &&
+        manager.Installed(importId)!.Description.EndsWith(Inventory.AdoptedLabel),"adopted plugins are managed but explicitly unverified");
+    // Install/Update on an equal-version matching ZIP must verify and retain it, not error.
+    var matchingImport = Publish(importRepo,"1.0.0",importId,"Imported");
+    Check(!await manager.Apply(importRepo,matchingImport.Release,matchingImport.Asset,false),"equal version adopts without changing files");
+    Check(manager.Require(importRepo).Receipt != null && !flow.Modified.Contains(importId),"matching existing build receives verified receipt");
+    await manager.RefreshLabelsSafe();
+    Check(manager.Installed(importId)!.Description.EndsWith(Inventory.ManagedLabel),"exact match now verified managed");
+    var previousReceipt = manager.Require(importRepo).Receipt;
+    Check(!await manager.Apply(importRepo,matchingImport.Release,matchingImport.Asset,false) && manager.Require(importRepo).Receipt == previousReceipt,"repeated adoption does not replace existing verified receipt");
+    var persisted = new StateStore(Path.Combine(profile,"Settings")).Find(importRepo);
+    Check(persisted?.Adopted == true && persisted.Receipt != null,"adoption and receipt survive store reload");
     var alternate = Publish(unknownRepo,"2.0.0",importId,"Imported");
     await Reject(() => manager.BindExisting(unknownRepo,alternate.Release,alternate.Asset),"cannot bind plugin already linked to another repo");
     await manager.Remove(importRepo);

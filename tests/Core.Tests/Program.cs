@@ -278,6 +278,8 @@ try
     Check(Inventory.Annotate("Description",false) == "Description\n[Tracked by GitHub Plugin Manager]","tracked annotation");
     Check(Inventory.Annotate("Description",true) == "Description\n[Managed by GitHub Plugin Manager]","managed annotation");
     Check(Inventory.Annotate(null,false) == "[Tracked by GitHub Plugin Manager]","empty description annotation");
+    Check(Inventory.Annotate("Description",false,true) == "Description\n" + Inventory.AdoptedLabel,"unverified adopted annotation");
+    Check(Inventory.Annotate(null,true,true) == Inventory.ManagedLabel,"verified annotation takes precedence");
     store.SetLabels(false);
     Check(!new StateStore(storePath).ShowLabels,"label preference persists");
     int repoRequests = 0;

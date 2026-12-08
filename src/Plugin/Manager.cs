@@ -70,7 +70,7 @@ internal sealed partial class Manager
         {
             // Preserve a previously tracked fork as an unbound source; never inherit its archives.
             if (other.Pending != null) throw new InvalidOperationException("Resolve the manager's old pending source before self-registration.");
-            Store.Put(other with { PluginId = null, Name = null, Backup = null, Receipt = null });
+            Store.Put(other with { PluginId = null, Name = null, Backup = null, Receipt = null, Adopted = false });
         }
         if (existing == null || existing.PluginId != ownId)
             Store.Put(new Source(SelfRepo, ownId, "GitHub Plugin Manager"));
@@ -295,6 +295,68 @@ internal sealed partial class Manager
         finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
     }
 
+    // Adoption changes only source metadata and, for an exact match, retains a verified release ZIP.
+    // The local build is never claimed to originate from GitHub solely because IDs/versions match.
+    internal async Task<bool> AdoptExisting(string repo, Release release, Asset asset, string? expectedId = null)
+    {
+        var source = Require(repo);
+        ValidateReleaseAsset(source,release,asset);
+        string raw = NewArchive(), normalized = NewArchive();
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            await GitHub.DownloadAsync(repo,asset,raw,timeout.Token);
+            var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            ValidateIdentity(source,manifest);
+            if (expectedId != null && !string.Equals(expectedId,manifest.ID,StringComparison.Ordinal))
+                throw new InvalidDataException("Release ID does not match the detected local plugin.");
+            var existing = Installed(manifest.ID);
+            if (existing == null)
+            {
+                api.ShowMsg("No installed match","Install the plugin first. No files or sources changed.");
+                return false;
+            }
+            var result = await AdoptPackage(source,manifest,existing,normalized);
+            if (result.Retain) normalized = "";
+            return result.Accepted;
+        }
+        finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
+    }
+
+    private async Task<(bool Accepted,bool Retain)> AdoptPackage(Source source, Manifest manifest, PluginMetadata existing,string normalized)
+    {
+        EnsureUserPlugin(existing);
+        if (Modified(existing.ID)) throw new InvalidOperationException("Restart Flow Launcher before adopting.");
+        if (!string.Equals(existing.ID,manifest.ID,StringComparison.Ordinal))
+            throw new InvalidDataException("Plugin ID casing differs from the installed manifest.");
+        bool matches = manifest.Version == existing.Version &&
+            await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory));
+        if (IsManaged(existing,source) || source.Adopted && !matches)
+        {
+            api.ShowMsg("Already managed",existing.Name + " " + existing.Version + " · current files unchanged. Use Replace explicitly to switch to an equal/older build.");
+            return (true,false);
+        }
+        if (api.ShowMsgBox($"Manage installed {existing.Name} {existing.Version} using {source.Repo}?\nRelease version: {manifest.Version}\nPlugin ID verified: {manifest.ID}\n" +
+            (matches ? "Installed files match this release. The verified ZIP will be retained.\n" :
+                "Installed build is not verified against this release. Future updates will use this repository; the installed build is not being replaced.\n") +
+            "No installation, update, downgrade or restart. Only approve trusted sources.",
+            "Take under management",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes)
+            return (false,false);
+        if (Require(source.Repo) != source) throw new InvalidOperationException("Source changed; review it again.");
+        ValidateIdentity(source,manifest);
+        var fresh = Installed(existing.ID);
+        if (fresh == null || fresh.Version != existing.Version || fresh.PluginDirectory != existing.PluginDirectory || Modified(existing.ID))
+            throw new InvalidOperationException("Installed plugin changed. Restart or scan again.");
+        EnsureUserPlugin(fresh);
+        if (matches && !await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory)))
+            throw new InvalidOperationException("Installed files changed during verification. Try again.");
+        var receipt = matches ? MakeReceipt(normalized,manifest) : source.Receipt;
+        Store.Put(source with { PluginId = manifest.ID, Name = existing.Name, Adopted = true, Receipt = receipt });
+        api.ShowMsg("Plugin now managed",existing.Name + " " + existing.Version +
+            (matches ? " · verified release files" : " · adopted; installed build unverified") + " · no restart needed.");
+        return (true,matches);
+    }
+
     internal async Task<bool> Apply(string repo, Release release, Asset asset, bool replace, bool notify = true)
     {
         var source = Require(repo);
@@ -309,7 +371,9 @@ internal sealed partial class Manager
             var existing = Installed(manifest.ID);
             if (string.Equals(manifest.ID, ownId, StringComparison.OrdinalIgnoreCase) && existing == null)
                 throw new InvalidOperationException("The running manager is not registered in Flow's loaded plugins. Restart Flow before updating it.");
-            if (source.PluginId == null || replace)
+            bool adoption = existing != null && !replace && Versions.Parse(existing.Version) is { } currentVersion &&
+                Versions.Parse(manifest.Version)! <= currentVersion;
+            if ((source.PluginId == null && !adoption) || replace)
             {
                 string detail = $"{repo}\n{asset.Name}\nPlugin: {manifest.Name} {manifest.Version}\nID: {manifest.ID}\n" +
                     (existing != null ? $"Currently installed: {existing.Name} {existing.Version}\n" : "") +
@@ -332,8 +396,9 @@ internal sealed partial class Manager
                     if (packageVersion > installedVersion) throw new InvalidOperationException("Use update for a newer version; replace is for equal/older fork versions.");
                     if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory)))
                     {
-                        Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name });
-                        api.ShowMsg("Source bound", "The selected package is already installed.");
+                        // Exact same-version replacement is unnecessary: verify and adopt instead.
+                        var adopted = await AdoptPackage(source,manifest,existing,normalized);
+                        if (adopted.Retain) normalized = "";
                         return false;
                     }
                     var backup = await MakeBackup(existing);
@@ -347,14 +412,11 @@ internal sealed partial class Manager
                 }
                 if (packageVersion <= installedVersion)
                 {
-                    if (source.PluginId == null)
-                    {
-                        Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name });
-                        if (notify) api.ShowMsg("Source bound", "Installed " + existing.Version + "; package " + manifest.Version +
-                            ". No downgrade performed. Use ghpm replace to install an equal/older fork explicitly.");
-                        return false;
-                    }
-                    throw new InvalidOperationException("Package " + manifest.Version + " is not newer than installed " + existing.Version + ".");
+                    // Background/batch update must never turn a stale tag into implicit adoption.
+                    if (!notify) return false;
+                    var adopted = await AdoptPackage(source,manifest,existing,normalized);
+                    if (adopted.Retain) normalized = "";
+                    return false; // No binary change and no restart needed.
                 }
 
                 EnsureDestinationAvailable(manifest);

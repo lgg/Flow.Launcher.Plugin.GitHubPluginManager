@@ -74,6 +74,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     return await Updates(keyword, false, token);
                 case "check":
                     return await Updates(keyword, true, token);
+                case "adopt":
                 case "bind":
                 case "source":
                 case "install":
@@ -155,6 +156,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             ("add ", "Add repository", "Track a public or authorized private GitHub repository."),
             ("list", "Tracked sources", "See installed, bound, unbound and pending sources."),
             ("bind ", "Bind existing plugin", "Verify a release ID and link an installed plugin without installing or updating."),
+            ("adopt ", "Take installed plugin under management", "Adopt or verify the current build without installing, updating or restarting."),
             ("self", "Update GitHub Plugin Manager", "Check and install a newer version of this manager."),
             ("updates", "Available updates", "Check releases using the five-minute cache."),
             ("check", "Refresh releases", "Force a fresh check for every tracked source."),
@@ -241,7 +243,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No tracked repositories.", "add ")];
         var local = manager.LocalInventory();
-        return sources.Where(s => command != "bind" || s.PluginId == null && s.Pending == null)
+        return sources.Where(s => command is not ("bind" or "adopt") || s.Pending == null)
             .Select(s =>
             {
                 var state = manager.DescribeSource(s,local);
@@ -306,13 +308,15 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
             return [Info("[Blocked] " + state.Name,state.Detail)];
         var existing = manager.Installed(source.PluginId);
         if (command == "bind" && source.PluginId != null)
-            return [Navigate(keyword,"Already bound — " + state.Name,state.Detail,"source " + repo,200)];
-        if (command == "bind" && state.Status is ("Blocked" or "Bound elsewhere" or "Restart required"))
+            return [Navigate(keyword,"Take under management — " + state.Name,state.Detail + " · no file changes","adopt " + repo,200)];
+        if (command is ("bind" or "adopt") && state.Status is ("Blocked" or "Bound elsewhere" or "Restart required"))
             return [Navigate(keyword,"[" + state.Status + "] " + state.Name,state.Detail,"source " + repo,200)];
         if (command == "source")
         {
+            if (state.Status is not ("Blocked" or "Bound elsewhere" or "Restart required" or "Not installed"))
+                results.Add(Navigate(keyword,"Take under management / verify installed build",state.Detail + " · no install or restart","adopt " + repo,200));
             if (source.PluginId == null && state.Status is not ("Blocked" or "Bound elsewhere" or "Restart required"))
-                results.Add(Navigate(keyword,"Bind existing plugin (no install)",state.Detail,"bind " + repo,200));
+                results.Add(Navigate(keyword,"Bind existing plugin (tracking only)",state.Detail,"bind " + repo,175));
             results.Add(new Result { Title = "[" + state.Status + "] " + state.Name, SubTitle = state.Detail + " · " + repo,
                 IcoPath = Icon, Score = 150, Action = _ => false });
         }
@@ -327,6 +331,12 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
         {
             foreach (var asset in selected.Assets)
             {
+                if (command == "adopt")
+                {
+                    results.Add(Run("Adopt / verify — " + asset.Name,state.Detail + " · " + selected.Release.Tag + " · no file changes",
+                        () => manager.AdoptExisting(repo,selected.Release,asset,state.CandidateId),200));
+                    continue;
+                }
                 if (command == "bind")
                 {
                     results.Add(Run("Verify ID & bind — " + asset.Name,
@@ -335,16 +345,19 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IDisposable
                     continue;
                 }
                 if (state.Status is "Bound elsewhere" or "Restart required") continue;
-                string verb = command == "replace" ? "Replace using" : existing != null ? "Update using" :
-                    source.PluginId != null ? "Install using" : "Install / update using";
+                var currentVersion = Versions.Parse(existing?.Version);
+                var releaseVersion = Versions.Parse(selected.Release.Tag,true);
+                string verb = command == "replace" ? "Replace using" : existing != null && currentVersion != null && releaseVersion != null && releaseVersion <= currentVersion
+                    ? "Review / adopt using" : existing != null ? "Update using" :
+                    source.PluginId != null ? "Install using" : "Install / update / adopt using";
                 results.Add(Run(verb + " " + asset.Name,
                     (existing != null ? "Installed v" + existing.Version + " · " : state.Detail + " · ") +
                     selected.Release.Tag + " · " + (asset.Size / 1024d / 1024d).ToString("0.0") +
-                    " MB · validates plugin.json; may change installed files.",
+                    " MB · manifest version decides update or adoption; explicit Replace is separate.",
                     () => manager.Apply(repo, selected.Release, asset, command == "replace"), 100));
             }
         }
-        if (command == "bind")
+        if (command is "bind" or "adopt")
             results.Add(Navigate(keyword,"Back to tracked source",repo,"source " + repo,20));
         results.Add(Open("View release notes", selected?.Release.Tag ?? repo, "https://github.com/" + repo + "/releases"));
         if (command == "source")
