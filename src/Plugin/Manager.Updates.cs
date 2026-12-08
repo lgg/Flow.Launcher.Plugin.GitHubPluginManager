@@ -98,7 +98,7 @@ internal sealed partial class Manager
                 return;
             }
             EnsureDestinationAvailable(manifest);
-            EnsureNoOtherPackageDirectories(manifest.ID);
+            if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent. Restart or resolve conflicts.");
             await CompleteInitialInstall(source,manifest,input,true);
         }
         finally { DeleteTemporary(normalized); }

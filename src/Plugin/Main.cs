@@ -166,7 +166,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 case "native-cancel":
                 case "native-recover":
                     if(arg.Length==0)
-                        return manager.NativeOperations().Select(n=>Navigate(keyword,n.Package.PluginId+" · "+n.Package.Kind+" "+n.Package.Version,
+                        return manager.NativeOperations().Select(n=>Navigate(keyword,n.Package.PluginId+" · "+(n.RestoreOriginal?"restore original "+n.Original!.Version:n.Package.Kind+" "+n.Package.Version),
                             "Saved native package",command+" "+n.Package.PluginId,100)).DefaultIfEmpty(Info("No pending native operations","")).ToList();
                     return [Run(command=="native-resume"?"Resume native package":command=="native-cancel"?"Cancel native operation":"Recover original native package",
                         arg,()=>command=="native-resume"?manager.ResumeNative(arg):command=="native-cancel"?manager.CancelNative(arg):manager.RecoverNative(arg))];
@@ -186,9 +186,9 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                             : [Run("Rollback to " + target.Backup.Version, target.Repo + " — uninstall current version while keeping plugin data files, restart, then resume.", () => manager.Rollback(target.Repo))],
                         "resume" => target.Pending == null
                             ? [Info("No pending operation", target.Repo)]
-                            : [Run("Resume " + target.Pending.Kind + " to " + target.Pending.Version, target.Repo + " — install the verified saved package after restart.", () => manager.Resume(target.Repo))],
+                            : [Run(target.Pending.RestoreOriginal?"Resume original recovery to "+target.Backup!.Version:"Resume " + target.Pending.Kind + " to " + target.Pending.Version, target.Repo + " — install or verify the saved package after restart.", () => manager.Resume(target.Repo))],
                         "recover" => [Run("Recover original backup", "If the plugin was removed, restore its original saved ZIP instead of the pending package.", () => manager.Recover(target.Repo))],
-                        "cancel" => [Run("Clear pending operation for " + target.Repo, "Only allowed if a plugin is still installed. Keeps all archives.", () => manager.Cancel(target.Repo))],
+                        "cancel" => target.Pending?.RestoreOriginal==true?[Info("Original recovery already selected","Resume the saved recovery direction.")]:[Run("Clear pending operation for " + target.Repo, "Only allowed when the original state is intact. Keeps all archives.", () => manager.Cancel(target.Repo))],
                         _ => [Open("Open GitHub releases", target.Repo, "https://github.com/" + target.Repo + "/releases")]
                     };
                 case "prerelease":
@@ -362,7 +362,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             await limit.WaitAsync(token);
             try
             {
-                if (s.Pending != null) return Navigate(keyword, s.Name ?? s.Repo, "Pending " + s.Pending.Kind + " → " + s.Pending.Version, "resume " + s.Repo, 120);
+                if (s.Pending != null) return Navigate(keyword, s.Name ?? s.Repo, s.Pending.RestoreOriginal?"Restore original → "+s.Backup!.Version:"Pending " + s.Pending.Kind + " → " + s.Pending.Version, "resume " + s.Repo, 120);
                 if (manager.Modified(s.PluginId)) return Navigate(keyword, s.Name ?? s.Repo, "Restart required", "restart", 110);
                 var state = manager.DescribeSource(s,local);
                 if (s.PluginId == null || state.Status == "Blocked")

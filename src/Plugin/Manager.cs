@@ -489,7 +489,7 @@ internal sealed partial class Manager
                 if (replace) throw new InvalidOperationException("No installed plugin to replace. Use install.");
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
-                EnsureNoOtherPackageDirectories(manifest.ID);
+                if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent. Restart or resolve conflicts.");
                 var pending = ToPending(normalized,manifest,"install") with
                 {
                     Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,"")

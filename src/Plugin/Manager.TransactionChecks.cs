@@ -97,7 +97,7 @@ internal sealed partial class Manager
         {
             await RunChecked(async () =>
             {
-                foreach(var source in Store.Snapshot().Where(s=>s.Pending?.AwaitingRestart==true))
+                foreach(var source in Store.Snapshot().Where(s=>s.Pending is { } pending&&(pending.AwaitingRestart||pending.RestoreOriginal)))
                 {
                     if(Modified(source.PluginId))continue;
                     try
@@ -121,7 +121,7 @@ internal sealed partial class Manager
                     }
                     catch(Exception ex){api.LogWarn(nameof(Manager),"Update still requires recovery: "+ex.Message);}
                 }
-                foreach(var op in NativeOperations().Where(n=>n.AwaitingRestart))
+                foreach(var op in NativeOperations().Where(n=>n.AwaitingRestart||n.RestoreOriginal))
                 {
                     if(Modified(op.Package.PluginId))continue;
                     try

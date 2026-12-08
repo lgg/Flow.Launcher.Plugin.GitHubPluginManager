@@ -320,7 +320,10 @@ try
     manager=new Manager(context,github);
     await manager.Resume(repo);
     Check(manager.Require(repo).Pending?.RestoreOriginal==true&&flow.Modified.Contains(id),"resume stages original not forward target");
+    var stagedOriginal=manager.Require(repo);
+    manager.Store.Put(stagedOriginal with{Pending=stagedOriginal.Pending! with{AwaitingRestart=false}});
     flow.Restart();
+    manager=new Manager(context,github);
     await manager.ReconcileAfterStartup();
     Check(manager.Require(repo).Pending==null&&manager.Installed(id)?.Version=="2.0.0","original recovery finalizes after restart");
     var malicious = Publish(repo,"3.0.0","e4e67aa6-4f97-417d-a69f-9f099a9f91e2");

@@ -34,6 +34,8 @@ internal sealed partial class Manager
     private long packageEpoch;
     private int refreshScheduled;
     private readonly ConcurrentDictionary<string,long> directoryEpochs=new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string,long> diagnosticEpochs=new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string,byte> invalidDisplay=new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string,byte> watchedDirectories=new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string,byte> dirtyDirectories=new(StringComparer.OrdinalIgnoreCase);
     private long watcherOverflow;
@@ -69,7 +71,8 @@ internal sealed partial class Manager
                 p.ID,p.Version,p.Name,p.Website,p.PluginDirectory,
                 Modified=Modified(p.ID),Candidate=candidate,Catalog=catalogRows,BoundRepo=bound?.Repo,
                 BindingRevision=relevant&&p.ID!=null?Store.PluginBindingRevision(p.ID):0,
-                Epoch=string.IsNullOrEmpty(p.PluginDirectory)?0:DirectoryEpoch(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
+                Epoch=string.IsNullOrEmpty(p.PluginDirectory)?0:DirectoryEpoch(Path.TrimEndingDirectorySeparator(p.PluginDirectory)),
+                InvalidDisplay=!string.IsNullOrEmpty(p.PluginDirectory)&&invalidDisplay.ContainsKey(Path.TrimEndingDirectorySeparator(p.PluginDirectory))
             };
         }).OrderBy(p=>p.ID,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.PluginDirectory,StringComparer.OrdinalIgnoreCase);
         return System.Text.Json.JsonSerializer.Serialize(new{Rows=rows,CatalogAvailable=catalogAvailable,Overflow=Volatile.Read(ref watcherOverflow)});
@@ -113,6 +116,8 @@ internal sealed partial class Manager
             !relative.EndsWith(".log",StringComparison.OrdinalIgnoreCase))return false;
         if(!displayEvidence.Values.Any(e=>e.IgnoreLogs&&SameDirectory(e.Directory,directory)))return false;
         // A log-only event keeps the payload evidence, but its log policy must be checked again.
+        long epoch=Interlocked.Increment(ref packageEpoch);
+        diagnosticEpochs.AddOrUpdate(directory,epoch,(_,prior)=>Math.Max(prior,epoch));
         foreach(var item in verified.Where(x=>SameDirectory(x.Value.Directory,directory)))verified.TryRemove(item.Key,out _);
         dirtyDirectories[directory]=0;
         SchedulePackageRefresh();
@@ -127,6 +132,7 @@ internal sealed partial class Manager
             Interlocked.Exchange(ref watcherOverflow,epoch);
             verified.Clear();
             displayEvidence.Clear();
+            diagnosticEpochs.Clear();
             foreach(var path in watchedDirectories.Keys)dirtyDirectories[path]=0;
         }
         else
@@ -178,16 +184,24 @@ internal sealed partial class Manager
         if (source?.Receipt is not { } receipt || source.Pending != null || Modified(metadata.ID) ||
             receipt.Version!=metadata.Version || !IsUserPlugin(metadata)) return false;
         var directory=Path.TrimEndingDirectorySeparator(metadata.PluginDirectory);
-        long epoch=DirectoryEpoch(directory),overflow=Volatile.Read(ref watcherOverflow);
+        long epoch=DirectoryEpoch(directory),overflow=Volatile.Read(ref watcherOverflow),diagnostics=diagnosticEpochs.GetValueOrDefault(directory);
         try
         {
             bool Stable()=>Store.Find(source.Repo)==source&&!Modified(metadata.ID)&&epoch==DirectoryEpoch(directory)&&overflow==Volatile.Read(ref watcherOverflow);
+            bool DisplayStable()=>Stable()&&diagnostics==diagnosticEpochs.GetValueOrDefault(directory);
             bool Mark()
             {
-                if(!Stable())return false;
+                if(!DisplayStable())return false;
                 verified[metadata.ID]=(receipt,metadata.PluginDirectory,metadata.Version);
-                if(Stable())return true;
+                if(DisplayStable()){invalidDisplay.TryRemove(directory,out _);return true;}
                 verified.TryRemove(metadata.ID,out _);
+                return false;
+            }
+            bool RetryDisplay()
+            {
+                verified.TryRemove(metadata.ID,out _);
+                dirtyDirectories[directory]=0;
+                SchedulePackageRefresh();
                 return false;
             }
             bool canCache=packageWatcher!=null&&packageWatcher.EnableRaisingEvents;
@@ -207,10 +221,13 @@ internal sealed partial class Manager
                 DateTimeOffset.UtcNow-evidence.Checked<DisplayVerificationLifetime)
             {
                 var current=Packages.DisplayPayloadStamp(directory,evidence.IgnoreLogs);
-                if(current==evidence.PayloadStamp&&ArchiveStamp()==stamp&&Mark())return true;
-                // Invalid logs must not require rehashing the package just to reject its display status.
-                if(current==null&&evidence.IgnoreLogs)
+                if(current==evidence.PayloadStamp&&ArchiveStamp()==stamp&&Stable())
+                    return Mark()||RetryDisplay();
+                // Invalid tree/log policy is enough to reject display evidence without reading payload bytes.
+                if(current==null&&evidence.IgnoreLogs&&Stable())
                 {
+                    if(!DisplayStable())return RetryDisplay();
+                    invalidDisplay[directory]=0;
                     verified.TryRemove(metadata.ID,out _);
                     return false;
                 }
@@ -218,16 +235,18 @@ internal sealed partial class Manager
             string input=VerifiedArchive(receipt.FileName,receipt.Sha256);
             bool ignoreLogs=canCache&&!Packages.ContainsPackagedLogs(input);
             string? before=canCache?Packages.DisplayPayloadStamp(directory,ignoreLogs):null;
-            if(Packages.MatchesDirectory(input,directory,allowDiagnosticLogs:true)&&ArchiveStamp()==stamp&&Mark())
+            if(Packages.MatchesDirectory(input,directory,allowDiagnosticLogs:true)&&ArchiveStamp()==stamp&&Stable())
             {
                 if(canCache&&before!=null&&before==Packages.DisplayPayloadStamp(directory,ignoreLogs)&&Stable())
                     displayEvidence[metadata.ID]=new(receipt,directory,metadata.Version,epoch,overflow,stamp.Length,stamp.Written,stamp.Created,
                         before,ignoreLogs,DateTimeOffset.UtcNow);
-                return true;
+                if(Mark())return true;
+                if(canCache)return RetryDisplay();
             }
         }
         catch(Exception ex){api.LogWarn(nameof(Manager),"Cannot revalidate managed package: "+ex.GetType().Name);}
         displayEvidence.TryRemove(metadata.ID,out _);
+        if(epoch==DirectoryEpoch(directory)&&overflow==Volatile.Read(ref watcherOverflow)&&diagnostics==diagnosticEpochs.GetValueOrDefault(directory))invalidDisplay[directory]=0;
         if(verified.TryRemove(metadata.ID,out _)&&packageWatcher!=null)
         {
             dirtyDirectories[directory]=0;
@@ -378,7 +397,7 @@ internal sealed partial class Manager
     {
         string name = source.Name ?? source.Repo;
         if (source.Pending is { } pending)
-            return new(name,"Recovery pending","Pending " + pending.Kind + " → " + pending.Version + " · restart / resume",150,"source");
+            return new(name,"Recovery pending",pending.RestoreOriginal?"Restore original → "+source.Backup!.Version+" · restart / resume":"Pending " + pending.Kind + " → " + pending.Version + " · restart / resume",150,"source");
         if (Modified(source.PluginId))
             return new(name,"Restart required","Restart Flow Launcher to load the changed plugin",140,"restart");
         if (source.PluginId != null)
