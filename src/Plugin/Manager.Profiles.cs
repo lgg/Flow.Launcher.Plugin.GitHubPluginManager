@@ -96,12 +96,14 @@ internal sealed partial class Manager
         foreach (var row in local)
         {
             if (!Packages.ValidId(row.Id)) continue;
-            if(!metadata.TryGetValue(row.Id,out var plugin))
+            var bound = sources.FirstOrDefault(s=>string.Equals(s.PluginId,row.Id,StringComparison.OrdinalIgnoreCase));
+            if(!metadata.TryGetValue(row.Id,out var plugin)||(!row.UserPlugin&&row.Status!="Built-in"&&bound!=null))
             {
-                result.Add(new(row.Id,row.Name,"manual",row.Id));
+                if(bound!=null)
+                    result.Add(new(row.Id,row.Name,"github",row.Id,bound.Repo,bound.ReleaseTag??"latest","track",bound.Prerelease,bound.AssetPattern,Install:false));
+                else result.Add(new(row.Id,row.Name,"manual",row.Id));
                 continue;
             }
-            var bound = sources.FirstOrDefault(s=>string.Equals(s.PluginId,row.Id,StringComparison.OrdinalIgnoreCase));
             var matches = catalog.Where(c=>string.Equals(c.ID,row.Id,StringComparison.OrdinalIgnoreCase)).ToArray();
             string kind = row.Status == "Built-in" ? "builtin" : !row.UserPlugin ? "manual" : bound != null ? "github" :
                 matches.Length == 1 && (string.IsNullOrWhiteSpace(plugin.Website)||SameStoreSource(plugin,matches[0])) ? "store" : "manual";
@@ -209,7 +211,8 @@ internal sealed partial class Manager
             if (installed == null || !BuiltInIds.Contains(installed.ID)) return Step("Conflict","Built-in ID is not available.",false);
             return PreferenceStep(entry,installed);
         }
-        if (installed != null) EnsureUserPlugin(installed);
+        bool trackOnly=entry.Source=="github"&&(entry.Install==false||entry.Management=="track");
+        if (installed != null&&!trackOnly) EnsureUserPlugin(installed);
         var bound = Store.Snapshot().FirstOrDefault(s=>entry.Id != null && string.Equals(s.PluginId,entry.Id,StringComparison.OrdinalIgnoreCase));
         if (entry.Source == "store")
         {

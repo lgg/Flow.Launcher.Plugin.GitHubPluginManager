@@ -379,6 +379,24 @@ try
         catch(OperationCanceledException){cancelledObserved=true;}
         Check(cancelledObserved&&manager.Store.Find("owner/cancelled")==null,"cancelled profile leaves source unchanged");
     }
+    // A declined install must not leave the new source or block a separate selected action.
+    var declineId="aabbccdd-profile-decline";
+    Publish("owner/declinedprofile","1.0.0",declineId,"DeclinedFixture");
+    var partialProfile=new PortableProfile(1,"Partial",[
+        new("decline","Declined fixture","github",declineId,"owner/declinedprofile","latest","managed"),
+        new("keep-going","Track another","github",Repository:"owner/keepgoing",Management:"track",Install:false)]);
+    var partialBundle=new LoadedProfile(partialProfile,new Dictionary<string,byte[]>(),"partial-fixture");
+    var partialSteps=await manager.PlanProfile(partialProfile,default);
+    flow.Consent=false;
+    try
+    {
+        var partialResults=await manager.ApplyProfile(partialBundle,partialSteps.Where(s=>s.Allowed).ToArray(),_=>{},default);
+        Check(partialResults.Any(x=>x.Key=="decline"&&x.Status=="Review")&&manager.Store.Find("owner/declinedprofile")==null,
+            "declined profile install does not retain source");
+        Check(manager.Store.Find("owner/keepgoing")!=null&&partialResults.Any(x=>x.Key=="keep-going"&&x.Status=="Applied"),"profile continues after declined action");
+        Check((await manager.ResumeProfile(default)).Revision=="partial-fixture","partial execution remains resumable");
+    }
+    finally{flow.Consent=true;}
     manager.SaveProfileReference("Fixture","owner/profiles");
     Check(manager.SavedProfiles().Single(x=>x.Name=="Fixture").Location=="owner/profiles","saved profile persists");
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
