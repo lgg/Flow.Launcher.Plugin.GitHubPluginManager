@@ -369,6 +369,16 @@ try
     Check(exported.Plugins.Single(p=>p.Id==nativeId).Source=="store"&&exported.Plugins.Single(p=>p.Id==githubId).Source=="github","export preserves source kind");
     var badProfile=portableProfile with{Plugins=[new("bad","Mismatch","github","aabbccdd-wrong-plugin","owner/profileplugin","latest","managed")]};
     Check((await manager.PlanProfile(badProfile,default)).Any(s=>s.Action=="Conflict"),"profile mismatch is blocked");
+    var cancelProfile=new PortableProfile(1,"Cancelled",[new("cancelled","Cancelled","github",Repository:"owner/cancelled",Management:"track",Install:false)]);
+    var cancelBundle=new LoadedProfile(cancelProfile,new Dictionary<string,byte[]>(),"cancel-fixture");
+    var cancelSteps=await manager.PlanProfile(cancelProfile,default);
+    using(var cancelled=new CancellationTokenSource())
+    {
+        cancelled.Cancel();bool cancelledObserved=false;
+        try{await manager.ApplyProfile(cancelBundle,cancelSteps,_=>{},cancelled.Token);}
+        catch(OperationCanceledException){cancelledObserved=true;}
+        Check(cancelledObserved&&manager.Store.Find("owner/cancelled")==null,"cancelled profile leaves source unchanged");
+    }
     manager.SaveProfileReference("Fixture","owner/profiles");
     Check(manager.SavedProfiles().Single(x=>x.Name=="Fixture").Location=="owner/profiles","saved profile persists");
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");

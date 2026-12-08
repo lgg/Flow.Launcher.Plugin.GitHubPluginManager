@@ -9,7 +9,7 @@ using System.Windows;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
-internal sealed record ProfileStep(ProfilePlugin Plugin,string Action,string Detail,bool Allowed,Selection? Release = null,UserPlugin? Catalog = null,string? ManifestVersion=null);
+internal sealed record ProfileStep(ProfilePlugin Plugin,string Action,string Detail,bool Allowed,Selection? Release = null,UserPlugin? Catalog = null,string? ManifestVersion=null,IReadOnlyDictionary<string,string?>? OriginalSettings=null);
 internal sealed record ProfileResult(string Key,string Action,string Status,string Detail);
 internal sealed record SavedProfile(string Name,string Location,string? LastAppliedRevision = null,string? LastComparedRevision = null);
 internal sealed record ProfileJournal(string Revision,string Bundle,ProfileResult[] Results,string[] Selected,string? Location = null);
@@ -279,6 +279,7 @@ internal sealed partial class Manager
         }
         if(entry.Enabled.HasValue&&entry.Enabled.Value==installed.Disabled)changes.Add(entry.Enabled.Value?"Enable offline":"Disable offline");
         bool settingsChanged=false;
+        var originals=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         if(entry.Settings is {Length:>0})
         {
             var root=ProfileSettingsDirectory(installed.ID);
@@ -288,13 +289,16 @@ internal sealed partial class Manager
             foreach(var setting in entry.Settings)
             {
                 var target=Profiles.SafeLocalPath(root,setting.Target);
-                if(!File.Exists(target)||new FileInfo(target).Length>Profiles.MaxFile||
-                    !Packages.Hash(target).Equals(setting.Sha256,StringComparison.OrdinalIgnoreCase))
+                if(File.Exists(target)&&new FileInfo(target).Length>Profiles.MaxFile)
+                    return new(entry,"Conflict","Local settings file exceeds the safe restore limit.",false);
+                string? old=File.Exists(target)?Packages.Hash(target):null;
+                originals.Add(setting.Target,old);
+                if(!string.Equals(old,setting.Sha256,StringComparison.OrdinalIgnoreCase))
                 {settingsChanged=true;changes.Add("Restore "+setting.Target+" offline");}
             }
         }
         if (keywords || entry.Enabled.HasValue && entry.Enabled.Value == installed.Disabled || settingsChanged)
-            return new(entry,"Review preferences","Installed "+installed.Version+" · "+string.Join(" · ",changes),true);
+            return new(entry,"Review preferences","Installed "+installed.Version+" · "+string.Join(" · ",changes),true,OriginalSettings:originals);
         return new(entry,"Skip","Already installed; no selected changes.",false);
     }
 
@@ -340,7 +344,8 @@ internal sealed partial class Manager
                 action = step.Action;
                 var reviewed = approvedByKey[entry.Key];
                 if (step.Action != reviewed.Action || step.Detail != reviewed.Detail ||
-                    !SameRelease(step.Release,reviewed.Release) || !SameCatalog(step.Catalog,reviewed.Catalog) || step.ManifestVersion!=reviewed.ManifestVersion)
+                    !SameRelease(step.Release,reviewed.Release) || !SameCatalog(step.Catalog,reviewed.Catalog) || step.ManifestVersion!=reviewed.ManifestVersion ||
+                    !SameSettings(step.OriginalSettings,reviewed.OriginalSettings))
                 {
                     Record(new(entry.Key,action,"Review","State or release changed after preview; compare again."));
                     continue;
@@ -356,6 +361,8 @@ internal sealed partial class Manager
     }
     private static bool SameRelease(Selection? a,Selection? b) =>
         a==null?b==null:b!=null&&a.Release.Tag==b.Release.Tag&&a.Assets.SequenceEqual(b.Assets);
+    private static bool SameSettings(IReadOnlyDictionary<string,string?>? a,IReadOnlyDictionary<string,string?>? b) =>
+        a==null?b==null:b!=null&&a.Count==b.Count&&a.All(x=>b.TryGetValue(x.Key,out var hash)&&string.Equals(x.Value,hash,StringComparison.OrdinalIgnoreCase));
     private static bool SameCatalog(UserPlugin? a,UserPlugin? b) =>
         a==null?b==null:b!=null&&a.ID==b.ID&&a.Version==b.Version&&a.UrlDownload==b.UrlDownload;
     internal string[] ResumeSelection()=>ReadProfileState<ProfileJournal>("last-apply.json")?.Selected??[];
@@ -379,7 +386,8 @@ internal sealed partial class Manager
         if (step.Action == "Review preferences")
             return ApplyPreferences(entry);
         var repo = entry.Repository!;
-        var source = Store.Find(repo) ?? new Source(repo);
+        var previous = Store.Find(repo);
+        var source = previous ?? new Source(repo);
         if (source.Pending != null) throw new InvalidOperationException("Source has pending operation.");
         var requested = source with { Prerelease=entry.Prerelease??false,AssetPattern=entry.AssetPattern,ReleaseTag=entry.Version is null or "latest"?null:entry.Version };
         if (step.Action is "Track" or "Configure")
@@ -390,23 +398,31 @@ internal sealed partial class Manager
         var selection = await ProfileRelease(requested,entry,token);
         if (selection?.Assets.Count != 1 || !SameRelease(selection,step.Release)) throw new InvalidOperationException("Release selection changed.");
         token.ThrowIfCancellationRequested();
-        // Source settings are an approved independent change; package identity still gates every install/bind.
         Store.Put(requested);
         var asset = selection.Assets[0];
-        if (step.Action == "Bind")
+        bool completed=false;
+        try
         {
-            if (!await BindExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token)) return "Binding was declined or no installed match was found.";
-            return ApplyPreferences(entry);
+            if (step.Action == "Bind" || step.Action == "Adopt")
+            {
+                completed=step.Action=="Bind"
+                    ? await BindExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token)
+                    : await AdoptExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token);
+                return completed?ApplyPreferences(entry):"Binding/adoption was declined or no installed match was found.";
+            }
+            completed=await Apply(repo,selection.Release,asset,false,false,entry.Id,Versions.Parse(step.ManifestVersion),token);
+            return completed?"Package staged. Restart Flow Launcher, then review the profile again.":
+                "No installation/update performed; check the package or approval.";
         }
-        if (step.Action == "Adopt")
+        finally
         {
-            if (!await AdoptExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token)) return "Adoption was declined or no installed match was found.";
-            return ApplyPreferences(entry);
+            // Do not discard recovery metadata or roll back an already staged host operation.
+            if(!completed&&Store.Find(repo)==requested&&!Modified(entry.Id))
+            {
+                if(previous==null)Store.Remove(repo);else Store.Put(previous);
+                GitHub.Invalidate(repo);
+            }
         }
-        if (!await Apply(repo,selection.Release,asset,false,false,entry.Id,
-            Versions.Parse(step.ManifestVersion),token))
-            return "No installation/update performed; check the package or approval.";
-        return "Package staged. Restart Flow Launcher, then review the profile again.";
     }
     private async Task InstallStore(ProfilePlugin entry,UserPlugin reviewed,bool update,CancellationToken token)
     {
@@ -478,8 +494,9 @@ internal sealed partial class Manager
             var entry=reviewed.Plugin;
             if(entry.Id==null||entry.Id==ownId)continue;
             var step=await PlanEntry(entry,token);
-            if(step.Action!="Review preferences"||reviewed.Action!="Review preferences"||step.Detail!=reviewed.Detail)
-                continue; // Install/bind/update must finish before restoring settings.
+            if(reviewed.Action!="Review preferences") continue;
+            if(step.Action!="Review preferences"||step.Detail!=reviewed.Detail||!SameSettings(step.OriginalSettings,reviewed.OriginalSettings))
+                throw new InvalidOperationException("Preferences or settings changed after preview for "+entry.Name+". Compare again.");
             var installed=Installed(entry.Id)??throw new InvalidOperationException("Plugin disappeared.");
             if(entry.Enabled.HasValue&&entry.Enabled.Value==installed.Disabled)
                 preferences.Add(new(entry.Id,entry.Enabled.Value,installed.Disabled));
@@ -492,6 +509,9 @@ internal sealed partial class Manager
                 var target=Profiles.SafeLocalPath(root,setting.Target);
                 if(File.Exists(target)&&new FileInfo(target).Length>Profiles.MaxFile)throw new InvalidDataException("Local settings file too large.");
                 string? old=File.Exists(target)?Packages.Hash(target):null;
+                if(reviewed.OriginalSettings==null||!reviewed.OriginalSettings.TryGetValue(setting.Target,out var expected)||
+                    !string.Equals(old,expected,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Settings changed after preview: "+setting.Target+". Compare again.");
                 if(old?.Equals(setting.Sha256,StringComparison.OrdinalIgnoreCase)==true)continue;
                 if(!bundle.Files.TryGetValue(setting.Path,out var bytes))throw new InvalidDataException("Missing settings member.");
                 SettingsAdapters.Validate(entry,setting,bytes);

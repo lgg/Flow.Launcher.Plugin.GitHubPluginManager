@@ -60,9 +60,9 @@ public partial class ProfilesPanel : UserControl
     private void Load_Click(object sender,RoutedEventArgs e)=>Run(Load);
     private async Task Load(CancellationToken token)
     {
-        loaded=null; plan.Clear(); ApplyButton.IsEnabled=false; PreviewHeader.Text="Loading profile…";
-        loadedLocation=Location.Text.Trim();
-        loaded=await manager.LoadProfile(loadedLocation,token);
+        var location=Location.Text.Trim();
+        var candidate=await manager.LoadProfile(location,token);
+        loaded=candidate; loadedLocation=location;
         await Compare(token);
     }
     private void Compare_Click(object sender,RoutedEventArgs e)=>Run(Compare);

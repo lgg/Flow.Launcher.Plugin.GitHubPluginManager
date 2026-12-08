@@ -187,6 +187,10 @@ try
     OfflineSettings.WriteJson(requestPath,offline);
     Reject(()=>OfflineSettings.Apply(requestPath,()=>throw new InvalidOperationException("host running")),"offline restore refuses running host");
     Check(File.ReadAllBytes(targetFile).SequenceEqual(original),"refusal leaves settings untouched");
+    File.WriteAllText(targetFile,"{\"value\":3}");
+    Reject(()=>OfflineSettings.Apply(requestPath,()=>{}),"offline restore refuses local drift");
+    Check(File.ReadAllText(targetFile)=="{\"value\":3}","local drift is not overwritten");
+    File.WriteAllBytes(targetFile,original);
     Check(OfflineSettings.Apply(requestPath,()=>{}).Status=="Complete","offline restore transaction");
     Check(File.ReadAllBytes(targetFile).SequenceEqual(desired)&&File.ReadAllText(hostSettings).Contains("preserve"),"restore preserves unrelated host settings");
     using(var hostDocument=JsonDocument.Parse(File.ReadAllBytes(hostSettings)))

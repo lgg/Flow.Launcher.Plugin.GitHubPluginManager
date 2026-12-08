@@ -21,7 +21,9 @@ public static class OfflineSettings
     public static T ReadJson<T>(string path,int limit=Profiles.MaxJson)
     {
         var bytes=Read(path,limit);
-        return JsonSerializer.Deserialize<T>(bytes,Json)??throw new InvalidDataException("Missing offline journal.");
+        var value=JsonSerializer.Deserialize<T>(bytes,Json);
+        if(value is null)throw new InvalidDataException("Missing offline journal.");
+        return value;
     }
     private static byte[] Read(string path,int limit)
     {
