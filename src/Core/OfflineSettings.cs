@@ -149,10 +149,13 @@ public static class OfflineSettings
             tx=new(requestHash,changes.ToArray(),"prepared");
             WriteJson(statePath,tx);
         }
-        var expectedTargets=request.Files.Select(Target).Concat(request.Preferences.Length==0?Array.Empty<string>():["Settings/Settings.json"]).ToArray();
+        var expectedTargets=request.Files.Select(Target).Concat(request.Preferences.Length==0?Array.Empty<string>():new[]{"Settings/Settings.json"}).ToArray();
         if(tx.Changes==null||!tx.Changes.Select(x=>x.Target).SequenceEqual(expectedTargets,StringComparer.Ordinal)||
             tx.Changes.Any(x=>!ValidHash(x.DesiredHash)||x.OriginalHash!=null&&!ValidHash(x.OriginalHash)))
             throw new InvalidDataException("Offline journal target mismatch.");
+        for(int i=0;i<request.Files.Length;i++)
+            if(!EqualHash(tx.Changes[i].DesiredHash,request.Files[i].Sha256)||!EqualHash(tx.Changes[i].OriginalHash,request.Files[i].OriginalHash))
+                throw new InvalidDataException("Offline journal does not match approved file hashes.");
         // Check all saved bytes and current targets before changing anything.
         for(int i=0;i<tx.Changes.Length;i++)
         {

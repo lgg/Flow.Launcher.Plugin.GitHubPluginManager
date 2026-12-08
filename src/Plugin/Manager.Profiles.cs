@@ -9,7 +9,7 @@ using System.Windows;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
-internal sealed record ProfileStep(ProfilePlugin Plugin,string Action,string Detail,bool Allowed,Selection? Release = null,UserPlugin? Catalog = null);
+internal sealed record ProfileStep(ProfilePlugin Plugin,string Action,string Detail,bool Allowed,Selection? Release = null,UserPlugin? Catalog = null,string? ManifestVersion=null);
 internal sealed record ProfileResult(string Key,string Action,string Status,string Detail);
 internal sealed record SavedProfile(string Name,string Location,string? LastAppliedRevision = null,string? LastComparedRevision = null);
 internal sealed record ProfileJournal(string Revision,string Bundle,ProfileResult[] Results,string[] Selected,string? Location = null);
@@ -165,9 +165,36 @@ internal sealed partial class Manager
         return result;
     }
 
+    private readonly Dictionary<(string Repo,Asset Asset),(DateTimeOffset At,Manifest Manifest)> profileManifests=new();
+    private async Task<Manifest> InspectProfilePackage(Source source,Selection selection,ProfilePlugin entry,CancellationToken token)
+    {
+        var asset=selection.Assets.Single();var key=(source.Repo,asset);
+        Manifest manifest;
+        if(profileManifests.TryGetValue(key,out var cached)&&DateTimeOffset.UtcNow-cached.At<TimeSpan.FromMinutes(5))
+            manifest=cached.Manifest;
+        else
+        {
+            string raw=NewArchive(),normalized=NewArchive();
+            try
+            {
+                await GitHub.DownloadAsync(source.Repo,asset,raw,token);
+                manifest=await Task.Run(()=>Packages.Normalize(raw,normalized),token);
+                token.ThrowIfCancellationRequested();
+                if(profileManifests.Count>200)profileManifests.Clear();
+                profileManifests[key]=(DateTimeOffset.UtcNow,manifest);
+            }
+            finally{DeleteTemporary(raw);DeleteTemporary(normalized);}
+        }
+        ValidateIdentity(source,manifest);
+        if(manifest.ID!=entry.Id)throw new InvalidDataException("Profile ID does not match the selected release manifest.");
+        var pin=entry.Version is null or "latest"?null:Versions.Parse(entry.Version,true);
+        if(pin!=null&&Versions.Parse(manifest.Version)!=pin)throw new InvalidDataException("Pinned release tag and package version disagree.");
+        return manifest;
+    }
+
     private async Task<ProfileStep> PlanEntry(ProfilePlugin entry,CancellationToken token)
     {
-        ProfileStep Step(string action,string detail,bool allowed=true,Selection? release=null,UserPlugin? catalog=null) => new(entry,action,detail,allowed,release,catalog);
+        ProfileStep Step(string action,string detail,bool allowed=true,Selection? release=null,UserPlugin? catalog=null,string? manifestVersion=null) => new(entry,action,detail,allowed,release,catalog,manifestVersion);
         if (entry.Source == "manual") return Step("Unsupported","Install or configure this plugin manually.",false);
         if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase))
             return Step("Keep","The running manager is not modified by a profile; use ghpm self.",false);
@@ -214,18 +241,19 @@ internal sealed partial class Manager
         var selection = await ProfileRelease(requested,entry,token);
         if (selection?.Assets.Count != 1) return Step("Conflict","No unique compatible release ZIP. Set the asset filter or select a tag.",false);
         string tag = selection.Release.Tag;
-        string assetDetail=tag+" · "+selection.Assets[0].Name;
-        if (installed == null) return Step("Install from GitHub",repo+" · "+assetDetail,true,selection);
+        var manifest=await InspectProfilePackage(requested,selection,entry,token);
+        string assetDetail=tag+" · "+selection.Assets[0].Name+" · package "+manifest.Version;
+        if (installed == null) return Step("Install from GitHub",repo+" · "+assetDetail,true,selection,manifestVersion:manifest.Version);
         if (source?.PluginId == null)
-            return Step(entry.Management == "bind" ? "Bind" : "Adopt","Verify ID against "+assetDetail+"; keep installed files unchanged.",true,selection);
+            return Step(entry.Management == "bind" ? "Bind" : "Adopt","Verify ID against "+assetDetail+"; keep installed files unchanged.",true,selection,manifestVersion:manifest.Version);
         var current = Versions.Parse(installed.Version);
-        var target = Versions.Parse(tag,true);
+        var target = Versions.Parse(manifest.Version);
         if (current != null && target != null && target > current)
-            return Step("Update",installed.Version+" → "+assetDetail+" from linked source.",true,selection);
+            return Step("Update",installed.Version+" → "+assetDetail+" from linked source.",true,selection,manifestVersion:manifest.Version);
         if (entry.Version is not (null or "latest") && current!=null && target!=null && target<current)
             return Step("Review replacement","Requested GitHub version is older; use explicit Replace if needed.",false);
         if (entry.Management != "bind" && !source.Adopted && !IsManaged(installed,source))
-            return Step("Adopt","Accept installed build without reinstalling; verify against "+assetDetail+".",true,selection);
+            return Step("Adopt","Accept installed build without reinstalling; verify against "+assetDetail+".",true,selection,manifestVersion:manifest.Version);
         if (configDiff) return Step("Configure","Update source release policy; retain installed files.");
         return PreferenceStep(entry,installed);
     }
@@ -295,7 +323,7 @@ internal sealed partial class Manager
                 action = step.Action;
                 var reviewed = approvedByKey[entry.Key];
                 if (step.Action != reviewed.Action || step.Detail != reviewed.Detail ||
-                    !SameRelease(step.Release,reviewed.Release) || !SameCatalog(step.Catalog,reviewed.Catalog))
+                    !SameRelease(step.Release,reviewed.Release) || !SameCatalog(step.Catalog,reviewed.Catalog) || step.ManifestVersion!=reviewed.ManifestVersion)
                 {
                     Record(new(entry.Key,action,"Review","State or release changed after preview; compare again."));
                     continue;
@@ -350,16 +378,16 @@ internal sealed partial class Manager
         var asset = selection.Assets[0];
         if (step.Action == "Bind")
         {
-            if (!await BindExisting(repo,selection.Release,asset,entry.Id)) return "Binding was declined or no installed match was found.";
+            if (!await BindExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token)) return "Binding was declined or no installed match was found.";
             return ApplyPreferences(entry);
         }
         if (step.Action == "Adopt")
         {
-            if (!await AdoptExisting(repo,selection.Release,asset,entry.Id)) return "Adoption was declined or no installed match was found.";
+            if (!await AdoptExisting(repo,selection.Release,asset,entry.Id,Versions.Parse(step.ManifestVersion),token)) return "Adoption was declined or no installed match was found.";
             return ApplyPreferences(entry);
         }
         if (!await Apply(repo,selection.Release,asset,false,false,entry.Id,
-            entry.Version is null or "latest" ? null : Versions.Parse(entry.Version,true),token))
+            Versions.Parse(step.ManifestVersion),token))
             return "No installation/update performed; check the package or approval.";
         return "Package staged. Restart Flow Launcher, then review the profile again.";
     }

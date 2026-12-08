@@ -133,12 +133,18 @@ public sealed class GitHubClient : IDisposable
                 throw new InvalidDataException("Repository was renamed.");
             gitRef = metadata.RootElement.GetProperty("default_branch").GetString() ?? throw new InvalidDataException("Missing default branch.");
         }
-        async Task<string> ResolveCommit(string value)
+        static string GitSha(JsonElement value)
+        {
+            string sha=value.GetString()??"";
+            if(sha.Length!=40||!sha.All(Uri.IsHexDigit))throw new InvalidDataException("Invalid Git object SHA.");
+            return sha;
+        }
+        async Task<(string Sha,string Tree)> ResolveCommit(string value)
         {
             using var commit=JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo+"/commits/"+Uri.EscapeDataString(value)),Profiles.MaxFile,token));
-            return commit.RootElement.GetProperty("sha").GetString()??"";
+            return (GitSha(commit.RootElement.GetProperty("sha")),GitSha(commit.RootElement.GetProperty("commit").GetProperty("tree").GetProperty("sha")));
         }
-        string sha="", rootPath=reference.Path;
+        string sha="",treeSha="",rootPath=reference.Path;
         if(reference.BlobTail is {Length:>2} tail)
         {
             // GitHub blob URLs do not delimit refs containing slashes. Try longest valid ref first.
@@ -147,7 +153,7 @@ public sealed class GitHubClient : IDisposable
                 string candidate=string.Join('/',tail.Take(count));
                 try
                 {
-                    sha=await ResolveCommit(candidate);
+                    (sha,treeSha)=await ResolveCommit(candidate);
                     rootPath=Profiles.Relative(string.Join('/',tail.Skip(count)));
                     break;
                 }
@@ -155,20 +161,54 @@ public sealed class GitHubClient : IDisposable
             }
             if(sha.Length==0)throw new InvalidDataException("Unable to resolve blob URL. Use owner/repo@ref:path.");
         }
-        else sha=await ResolveCommit(gitRef);
-        if (sha.Length != 40 || !sha.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid commit SHA.");
+        else (sha,treeSha)=await ResolveCommit(gitRef);
+        // A pinned Git tree prevents Contents API symlink dereferencing and mixed revisions.
+        var trees=new Dictionary<string,Dictionary<string,(string Sha,string Type,string Mode,long Size)>>(StringComparer.Ordinal);
+        async Task<Dictionary<string,(string Sha,string Type,string Mode,long Size)>> ReadTree(string tree,CancellationToken ct)
+        {
+            if(trees.TryGetValue(tree,out var cached))return cached;
+            if(trees.Count>=128)throw new InvalidDataException("Profile spans too many Git trees.");
+            using var doc=JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo+"/git/trees/"+tree),8*1024*1024,ct));
+            if(doc.RootElement.TryGetProperty("truncated",out var truncated)&&truncated.GetBoolean())throw new InvalidDataException("Git tree is truncated.");
+            var items=new Dictionary<string,(string,string,string,long)>(StringComparer.Ordinal);
+            foreach(var item in doc.RootElement.GetProperty("tree").EnumerateArray())
+            {
+                string name=item.GetProperty("path").GetString()??"";
+                if(name.Contains('/')||!items.TryAdd(name,(GitSha(item.GetProperty("sha")),item.GetProperty("type").GetString()??"",
+                    item.GetProperty("mode").GetString()??"",item.TryGetProperty("size",out var size)?size.GetInt64():0)))
+                    throw new InvalidDataException("Invalid Git tree entry.");
+            }
+            trees[tree]=items;return items;
+        }
         return await Profiles.LoadAsync(rootPath,async (path,ct) =>
         {
-            string encoded = string.Join('/',Profiles.Relative(path).Split('/').Select(Uri.EscapeDataString));
-            var url = new Uri("https://api.github.com/repos/"+repo+"/contents/"+encoded+"?ref="+sha);
-            using var content = JsonDocument.Parse(await Read(url,4*1024*1024,ct));
-            var root = content.RootElement;
-            if (root.GetProperty("type").GetString() != "file" || root.GetProperty("encoding").GetString() != "base64")
-                throw new InvalidDataException("Profile member is not a regular GitHub content file.");
-            if (root.GetProperty("size").GetInt64() > Profiles.MaxFile) throw new InvalidDataException("Profile member too large.");
-            var data = Convert.FromBase64String(root.GetProperty("content").GetString() ?? "");
-            if (data.Length > Profiles.MaxFile || data.Length != root.GetProperty("size").GetInt64())
-                throw new InvalidDataException("GitHub profile member size mismatch.");
+            var segments=Profiles.Relative(path).Split('/');
+            string tree=treeSha;
+            (string Sha,string Type,string Mode,long Size) item=default;
+            for(int i=0;i<segments.Length;i++)
+            {
+                var entries=await ReadTree(tree,ct);
+                if(!entries.TryGetValue(segments[i],out item))throw new FileNotFoundException("Missing profile member: "+path);
+                if(i<segments.Length-1)
+                {
+                    if(item.Type!="tree"||item.Mode!="040000")throw new InvalidDataException("Profile path is not a directory.");
+                    tree=item.Sha;
+                }
+            }
+            if(item.Type!="blob"||item.Mode is not ("100644" or "100755")||item.Size<0||item.Size>Profiles.MaxFile)
+                throw new InvalidDataException("Profile member is not a bounded regular Git file.");
+            using var content=JsonDocument.Parse(await Read(new Uri("https://api.github.com/repos/"+repo+"/git/blobs/"+item.Sha),4*1024*1024,ct));
+            var root=content.RootElement;
+            if(GitSha(root.GetProperty("sha"))!=item.Sha||root.GetProperty("encoding").GetString()!="base64")
+                throw new InvalidDataException("Invalid Git blob response.");
+            var data=Convert.FromBase64String(root.GetProperty("content").GetString()??"");
+            if(data.Length!=item.Size||data.Length!=root.GetProperty("size").GetInt64())
+                throw new InvalidDataException("Git blob size mismatch.");
+            byte[] header=System.Text.Encoding.ASCII.GetBytes("blob "+data.Length+"\0");
+            using var hash=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA1);
+            hash.AppendData(header);hash.AppendData(data);
+            if(!Convert.ToHexString(hash.GetHashAndReset()).Equals(item.Sha,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Git blob object hash mismatch.");
             return data;
         },repo+"@"+sha,token);
     }

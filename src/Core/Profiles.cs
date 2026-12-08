@@ -77,6 +77,9 @@ public static class Profiles
         using var doc = JsonDocument.Parse(bytes,new JsonDocumentOptions { MaxDepth = 32 });
         CheckNames(doc.RootElement);
         var profile = doc.RootElement.Deserialize<PortableProfile>(Options) ?? throw new InvalidDataException("Missing profile.");
+        if(profile.Plugins!=null)
+            profile=profile with { Plugins=profile.Plugins.Select(p=>p!=null&&p.Source=="github"&&p.Repository!=null?
+                p with {Repository=Repositories.Parse(p.Repository)}:p!).ToArray() };
         Validate(profile);
         return profile;
     }
@@ -127,6 +130,7 @@ public static class Profiles
                     throw new InvalidDataException("Unbound source cannot contain local plugin preferences.");
                 if (entry.Id == null && entry.Install != false)
                     throw new InvalidDataException("An installable GitHub entry requires an exact plugin ID; use install:false for track-only sources.");
+                if(entry.Version!="latest"&&!Releases.ValidTag(entry.Version))throw new InvalidDataException("Invalid GitHub release tag.");
                 Releases.AssetFilter(entry.AssetPattern);
             }
             else if (entry.Id == null || entry.Repository != null || entry.Management != null ||

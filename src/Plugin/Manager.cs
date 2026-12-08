@@ -268,7 +268,7 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Asset is not a compatible member of this release.");
     }
 
-    internal async Task<bool> BindExisting(string repo, Release release, Asset asset, string? expectedId = null)
+    internal async Task<bool> BindExisting(string repo, Release release, Asset asset, string? expectedId = null,Version? expectedVersion=null,CancellationToken cancellationToken=default)
     {
         var source = Require(repo);
         if (source.PluginId != null) throw new InvalidOperationException("This source is already bound.");
@@ -276,10 +276,13 @@ internal sealed partial class Manager
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
             await GitHub.DownloadAsync(repo,asset,raw,timeout.Token);
             var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            timeout.Token.ThrowIfCancellationRequested();
             ValidateIdentity(source,manifest);
+            if(expectedVersion!=null&&Versions.Parse(manifest.Version)!=expectedVersion)throw new InvalidDataException("Package version changed after profile review.");
             if (expectedId != null && !string.Equals(expectedId,manifest.ID,StringComparison.Ordinal))
                 throw new InvalidDataException("Release ID does not match the detected local candidate. Nothing was linked.");
             var existing = Installed(manifest.ID);
@@ -306,17 +309,20 @@ internal sealed partial class Manager
 
     // Adoption changes only source metadata and, for an exact match, retains a verified release ZIP.
     // The local build is never claimed to originate from GitHub solely because IDs/versions match.
-    internal async Task<bool> AdoptExisting(string repo, Release release, Asset asset, string? expectedId = null)
+    internal async Task<bool> AdoptExisting(string repo, Release release, Asset asset, string? expectedId = null,Version? expectedVersion=null,CancellationToken cancellationToken=default)
     {
         var source = Require(repo);
         ValidateReleaseAsset(source,release,asset);
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
             await GitHub.DownloadAsync(repo,asset,raw,timeout.Token);
             var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            timeout.Token.ThrowIfCancellationRequested();
             ValidateIdentity(source,manifest);
+            if(expectedVersion!=null&&Versions.Parse(manifest.Version)!=expectedVersion)throw new InvalidDataException("Package version changed after profile review.");
             if (expectedId != null && !string.Equals(expectedId,manifest.ID,StringComparison.Ordinal))
                 throw new InvalidDataException("Release ID does not match the detected local plugin.");
             var existing = Installed(manifest.ID);
