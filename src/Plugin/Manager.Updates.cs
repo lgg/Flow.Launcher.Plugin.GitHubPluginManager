@@ -63,7 +63,7 @@ internal sealed partial class Manager
         catch (Exception ex)
         {
             bool unchanged=false;
-            try{unchanged=!Modified(manifest.ID)&&Installed(manifest.ID)==null&&!PathPresent(Destination(manifest));}
+            try{unchanged=InitialInstallAbsent(manifest);}
             catch(Exception checkError){api.LogWarn(nameof(Manager),"Cannot prove unchanged install state: "+checkError.GetType().Name);}
             if (unchanged)
             {

@@ -80,7 +80,7 @@ internal sealed partial class Manager
         var installed = Installed(entry.Id);
         if (entry.Id != null && Modified(entry.Id)) return Step("Restart","Apply pending host changes before continuing.",false);
         if(entry.Id!=null&&NativePendingFor(entry.Id) is { } native)
-            return entry.Source=="store" && entry.Install!=false &&
+            return !native.RestoreOriginal && entry.Source=="store" && entry.Install!=false &&
                 (entry.Version is null or "latest" || Versions.Parse(entry.Version)==Versions.Parse(native.Package.Version))
                 ?Step("Resume Store operation","Review saved "+native.Package.Kind+" to "+native.Package.Version+" · "+native.Package.Sha256,true,manifestVersion:native.Package.Version)
                 :Step("Recovery pending","Saved native operation differs from this profile policy. Resolve it separately using ghpm native-resume / native-cancel.",false);
