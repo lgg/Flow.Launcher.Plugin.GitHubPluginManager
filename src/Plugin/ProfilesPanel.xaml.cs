@@ -39,8 +39,9 @@ public partial class ProfilesPanel : UserControl
     internal void OpenView(string view)
     {
         if(active!=null) return;
+        bool autoScan=view=="export"&&Views.SelectedIndex!=1&&!exportScanned;
         Views.SelectedIndex=view=="export"?1:view=="saved"?2:0;
-        if(view=="export"&&active==null) Run(ReadExport);
+        if(view=="export"&&!autoScan&&active==null) Run(ReadExport);
         if(view=="resume") Run(Resume);
         if(view=="check" && loadedLocation!=null){Location.Text=loadedLocation;Run(Load);}
         else if(view=="check"&&loaded!=null)Run(Compare);

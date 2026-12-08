@@ -125,7 +125,15 @@ try
     Check(read.Setting.Target=="Settings.json","discovered file can be read for export");
     File.WriteAllText(Path.Combine(settingsRoot,"Settings.json"),"{\"value\":2}");
     await Reject(()=>manager.ReadDiscoveredSetting(localProfile,selectedSetting,default),"changed settings require rescan");
-    var manualRestore=localProfile with{Settings=[read.Setting],SettingsMode:"settings"};
+    var manualRestore=localProfile with{Settings=[read.Setting],SettingsMode="settings"};
+    var discoveryBundle=new LoadedProfile(new PortableProfile(1,"Discovered settings",[manualRestore]),
+        new Dictionary<string,byte[]>{{read.Setting.Path,read.Bytes}},"fixture-discovery");
+    string discoveryZip=Path.Combine(profile,"discovered-settings.zip");
+    Profiles.Export(discoveryZip,discoveryBundle);
+    var importedDiscovery=await Profiles.LoadLocalAsync(discoveryZip,default);
+    Check(importedDiscovery.Files[read.Setting.Path].SequenceEqual(read.Bytes)&&
+        importedDiscovery.Profile.Plugins.Single().Settings!.Single().Target=="Settings.json",
+        "discovered settings round trip through portable ZIP");
     var manualPlan=await manager.PlanProfile(new PortableProfile(1,"Manual settings",[manualRestore]),default);
     Check(manualPlan.Single(x=>x.Plugin.Key=="local").Action=="Review preferences","manual installed plugin supports explicitly selected settings");
     Check((await manager.DiscoverProfileSettings(new("external","External","manual",external.ID),default)).Restricted,"external plugin settings restricted");
@@ -268,9 +276,15 @@ try
             Check(inventory.FindName("Rows") != null && inventory.FindName("Advanced") != null &&
                 inventory.FindName("UpdatesFilter") != null && inventory.FindName("TrackedFilter") != null && inventory.FindName("ManagedFilter") != null && inventory.FindName("AdoptButton") != null,"compiled inventory contains list, tracking, managed, adoption, updates and advanced controls");
             var profilesPanel=new ProfilesPanel(manager,api);
-            var selectionWindow=new SettingsSelectionWindow("Fixture",new SettingsScan(null,[new("Settings.json",10,new string('a',64),false,null),new("History.json",0,null,false,"Restricted")]),[]);
+            var availableSetting=new SettingsCandidate("Settings.json",10,new string('a',64),false,null);
+            var blockedSetting=new SettingsCandidate("History.json",0,null,false,"Restricted");
+            var pickerScan=new SettingsScan(null,[availableSetting,blockedSetting]);
+            var selectionWindow=new SettingsSelectionWindow("Fixture",pickerScan,[]);
             Check(selectionWindow.FindName("FileRows")!=null&&selectionWindow.Chosen.Length==0,"settings discovery file picker construction");
             selectionWindow.Close();
+            var restoredSelectionWindow=new SettingsSelectionWindow("Fixture",pickerScan,[availableSetting,blockedSetting]);
+            Check(restoredSelectionWindow.Chosen.SequenceEqual(new[]{availableSetting}),"settings picker restores only allowed selections");
+            restoredSelectionWindow.Close();
             Check(profilesPanel.FindName("PlanRows")!=null&&profilesPanel.FindName("ExportRows")!=null&&profilesPanel.FindName("SavedRows")!=null,"profile workspace XAML");
             var window = new ManagerWindow(manager,api);
             Check(window.FindName("ProfilesTab")!=null&&window.FindName("ProfilesHost")!=null,"profile workspace navigation");
