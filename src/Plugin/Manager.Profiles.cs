@@ -202,8 +202,9 @@ internal sealed partial class Manager
     {
         ProfileStep Step(string action,string detail,bool allowed=true,Selection? release=null,UserPlugin? catalog=null,string? manifestVersion=null) => new(entry,action,detail,allowed,release,catalog,manifestVersion);
         if (entry.Source == "manual") return Step("Unsupported","Install or configure this plugin manually.",false);
-        if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase))
-            return Step("Keep","The running manager is not modified by a profile; use ghpm self.",false);
+        if (string.Equals(entry.Id,ownId,StringComparison.OrdinalIgnoreCase) ||
+            entry.Source=="github" && string.Equals(entry.Repository,SelfRepo,StringComparison.OrdinalIgnoreCase))
+            return Step("Keep","The running manager and its release policy are not modified by a profile; use ghpm self.",false);
         var installed = Installed(entry.Id);
         if (entry.Id != null && Modified(entry.Id)) return Step("Restart","Apply pending host changes before continuing.",false);
         if (entry.Source == "builtin")

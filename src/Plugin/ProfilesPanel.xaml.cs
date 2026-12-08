@@ -61,7 +61,14 @@ public partial class ProfilesPanel : UserControl
     private async Task Load(CancellationToken token)
     {
         var location=Location.Text.Trim();
-        var candidate=await manager.LoadProfile(location,token);
+        LoadedProfile candidate;
+        try { candidate=await manager.LoadProfile(location,token); }
+        catch
+        {
+            // Keep the previous reviewed snapshot, but do not present it as the failed source.
+            if(loadedLocation!=null)Location.Text=loadedLocation;
+            throw;
+        }
         loaded=candidate; loadedLocation=location;
         await Compare(token);
     }
@@ -144,13 +151,16 @@ public partial class ProfilesPanel : UserControl
                 FontFamily=new System.Windows.Media.FontFamily("Consolas"),Margin=new Thickness(10)}};
         viewer.ShowDialog();
     });
+    internal static string[] DescribeOfflineSelection(IEnumerable<ProfileStep> selected) =>
+        selected.SelectMany(step=>(step.Plugin.Settings??[]).Select(s=>step.Plugin.Name+" — "+s.Target)
+            .Concat(step.Plugin.Enabled.HasValue?new[]{step.Plugin.Name+" — enabled state"}:Array.Empty<string>())).ToArray();
+
     private void Offline_Click(object sender,RoutedEventArgs e)=>Run(async token=>
     {
         if(loaded==null)throw new InvalidOperationException("Load and compare a profile first.");
         PlanRows.CommitEdit(DataGridEditingUnit.Cell,true);PlanRows.CommitEdit(DataGridEditingUnit.Row,true);
         var selected=plan.Where(x=>x.Selected&&x.Step.Action=="Review preferences").Select(x=>x.Step).ToArray();
-        var details=selected.SelectMany(x=>(x.Step.Plugin.Settings??[]).Select(s=>x.Step.Plugin.Name+" — "+s.Target)
-            .Concat(x.Step.Plugin.Enabled.HasValue?[x.Step.Plugin.Name+" — enabled state"]:Array.Empty<string>())).ToArray();
+        var details=DescribeOfflineSelection(selected);
         if(details.Length==0)throw new InvalidOperationException("Select installed preference rows. Install and restart first if needed.");
         if(api.ShowMsgBox("Restore selected settings after Flow Launcher exits? Backups will be kept. Imported command shortcuts and local paths require review.\n\n"+string.Join("\n",details),
             "Offline settings restore",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
@@ -243,6 +253,10 @@ public partial class ProfilesPanel : UserControl
         var dialog=new SaveFileDialog { Filter=contents.Count==0?"Profile JSON (*.json)|*.json|Profile ZIP (*.zip)|*.zip":"Portable ZIP (*.zip)|*.zip",
             FileName="flow-profile",DefaultExt=contents.Count==0?".json":".zip",AddExtension=true };
         if(dialog.ShowDialog()!=true) return;
+        if(contents.Count>0 && api.ShowMsgBox("Export these selected settings files? Review them for sensitive data, commands and machine-specific values before sharing.\n\n"+
+            string.Join("\n",selected.SelectMany(p=>(p.Settings??[]).Select(s=>p.Name+" — "+s.Target))),
+            "Confirm portable settings export",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)
+            return;
         await Task.Run(()=>Profiles.Export(dialog.FileName,bundle),token);
         Status.Text="Exported "+selected.Length+" entries to "+dialog.FileName;
     });

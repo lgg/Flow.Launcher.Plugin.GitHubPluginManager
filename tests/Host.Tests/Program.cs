@@ -397,6 +397,15 @@ try
         Check((await manager.ResumeProfile(default)).Revision=="partial-fixture","partial execution remains resumable");
     }
     finally{flow.Consent=true;}
+    var selfPolicyProfile=new PortableProfile(1,"Self policy",[
+        new("self","Manager","github",Repository:Manager.SelfRepo,Version:"v0.0.1",Management:"track",Install:false)]);
+    var selfPolicyPlan=await manager.PlanProfile(selfPolicyProfile,default);
+    Check(selfPolicyPlan.Single(s=>s.Plugin.Key=="self").Action=="Keep" &&
+        manager.Require(Manager.SelfRepo).ReleaseTag==null,"profile cannot pin the manager's self-update source");
+    var offlineDescription=ProfilesPanel.DescribeOfflineSelection([
+        new ProfileStep(new ProfilePlugin("fixture","Fixture","builtin",id,Enabled:false,
+            Settings:[new ProfileSettings("Settings.json","Settings.json",new string('a',64))]),"Review preferences","",true)]);
+    Check(offlineDescription.SequenceEqual(new[]{"Fixture — Settings.json","Fixture — enabled state"}),"offline review describes selected settings and enabled state");
     manager.SaveProfileReference("Fixture","owner/profiles");
     Check(manager.SavedProfiles().Single(x=>x.Name=="Fixture").Location=="owner/profiles","saved profile persists");
     Console.WriteLine($"Passed {assertions} manager/host-contract assertions.");
