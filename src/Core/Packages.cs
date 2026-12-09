@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -32,15 +33,39 @@ public static class Packages
         if (segments.Any(s => !SafeComponent(s))) throw new InvalidDataException("Unsafe archive path: " + path);
         return string.Join('/', segments);
     }
-    public static string Hash(string path)
+    public static string Hash(string path, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        if (!token.CanBeCanceled) return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer=ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            int read;
+            while((read=stream.Read(buffer,0,65536))!=0)
+            {
+                token.ThrowIfCancellationRequested();
+                hash.AppendData(buffer,0,read);
+            }
+            token.ThrowIfCancellationRequested();
+            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer,clearArray:true); }
     }
 
     // Validate without extracting executable content; emit a canonical ZIP with the manifest at its root.
-    public static Manifest Normalize(string input, string output)
+    public static Manifest Normalize(string input, string output) => Inspect(input,output,true,default);
+
+    // Recovery archives are already canonical. Validate every entry without creating another ZIP.
+    public static Manifest ValidateCanonical(string input,CancellationToken token=default) => Inspect(input,null,true,token);
+
+    // Layout-only inspection is paired with strict byte comparison of the loaded directory.
+    public static Manifest InspectCanonicalLayout(string input,CancellationToken token=default) => Inspect(input,null,false,token);
+
+    private static Manifest Inspect(string input, string? output,bool verifyPayload,CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (new FileInfo(input).Length > Releases.MaxArchiveBytes) throw new InvalidDataException("ZIP too large.");
         using var zip = ZipFile.OpenRead(input);
         if (zip.Entries.Count is 0 or > EntryLimit) throw new InvalidDataException("Unexpected archive entry count.");
@@ -50,6 +75,7 @@ public static class Packages
         long total = 0;
         foreach (var entry in zip.Entries)
         {
+            token.ThrowIfCancellationRequested();
             string path = SafePath(entry.FullName);
             uint attr = unchecked((uint)entry.ExternalAttributes);
             uint kind = (attr >> 16) & 0xF000;
@@ -94,7 +120,7 @@ public static class Packages
         using (var reader = manifestEntry.Open())
         using (var buffer = new MemoryStream())
         {
-            CopyExact(reader, buffer, manifestEntry.Length);
+            CopyExact(reader, buffer, manifestEntry.Length,token);
             buffer.Position = 0;
             using var document = JsonDocument.Parse(buffer);
             if (document.RootElement.ValueKind != JsonValueKind.Object)
@@ -110,6 +136,21 @@ public static class Packages
         if (!string.IsNullOrWhiteSpace(manifest.IcoPath) &&
             !entries.ContainsKey(prefix + SafePath(manifest.IcoPath.Replace('\\','/'))))
             throw new InvalidDataException("Plugin icon declared in manifest is missing.");
+        if (output == null)
+        {
+            if (prefix.Length != 0 || manifestPath != "plugin.json")
+                throw new InvalidDataException("Saved archive is not canonical.");
+            if (verifyPayload)
+            {
+                foreach (var item in entries.Values)
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var source = item.Open();
+                    CopyExact(source,Stream.Null,item.Length,token);
+                }
+            }
+            return manifest;
+        }
         using (var target = ZipFile.Open(output, ZipArchiveMode.Create))
         {
             foreach (var folder in folders.Values.Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.Length > prefix.Length))
@@ -128,18 +169,42 @@ public static class Packages
         return manifest;
     }
 
-    private static void CopyExact(Stream source, Stream destination, long expected)
+    private static void CopyExact(Stream source, Stream destination, long expected,CancellationToken token=default)
     {
-        byte[] buffer = new byte[81920];
-        long total = 0;
-        int n;
-        while ((n = source.Read(buffer)) > 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            total += n;
-            if (total > expected) throw new InvalidDataException("Entry expanded beyond declared size.");
-            destination.Write(buffer, 0, n);
+            long total = 0;
+            int n;
+            while ((n = source.Read(buffer,0,65536)) > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                total += n;
+                if (total > expected) throw new InvalidDataException("Entry expanded beyond declared size.");
+                destination.Write(buffer, 0, n);
+            }
+            if (total != expected) throw new InvalidDataException("Truncated archive entry.");
         }
-        if (total != expected) throw new InvalidDataException("Truncated archive entry.");
+        finally { ArrayPool<byte>.Shared.Return(buffer,clearArray:true); }
+    }
+
+    private static bool SameContent(Stream expected,Stream actual,long length,byte[] left,byte[] right,CancellationToken token)
+    {
+        try
+        {
+            while (length>0)
+            {
+                token.ThrowIfCancellationRequested();
+                int count=(int)Math.Min(length,65536);
+                expected.ReadExactly(left.AsSpan(0,count));
+                actual.ReadExactly(right.AsSpan(0,count));
+                if (!left.AsSpan(0,count).SequenceEqual(right.AsSpan(0,count))) return false;
+                length-=count;
+            }
+            token.ThrowIfCancellationRequested();
+            return expected.ReadByte()==-1 && actual.ReadByte()==-1;
+        }
+        catch(EndOfStreamException) { return false; }
     }
 
     public static void ValidateManifest(Manifest m)
@@ -159,35 +224,46 @@ public static class Packages
     }
 
     // Every archived file must match. Only callers explicitly permitting diagnostics may accept extra bounded logs.
-    public static bool MatchesDirectory(string archive, string directory, bool allowDiagnosticLogs = false)
+    public static bool MatchesDirectory(string archive, string directory, bool allowDiagnosticLogs = false,CancellationToken token=default)
     {
+        token.ThrowIfCancellationRequested();
         if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
         using var zip = ZipFile.OpenRead(archive);
         var expectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var expectedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in zip.Entries)
+        byte[] left=ArrayPool<byte>.Shared.Rent(65536),right=ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            var relative = SafePath(entry.FullName);
-            for (int slash = relative.IndexOf('/'); slash >= 0; slash = relative.IndexOf('/',slash + 1))
-                expectedDirectories.Add(relative[..slash]);
-            if (entry.FullName.EndsWith('/')) expectedDirectories.Add(relative);
-            else expectedFiles.Add(relative);
-            string path = directory;
-            foreach (var segment in relative.Split('/'))
+            foreach (var entry in zip.Entries)
             {
-                path = Path.Combine(path, segment);
-                if (!File.Exists(path) && !Directory.Exists(path)) return false;
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                token.ThrowIfCancellationRequested();
+                var relative = SafePath(entry.FullName);
+                for (int slash = relative.IndexOf('/'); slash >= 0; slash = relative.IndexOf('/',slash + 1))
+                    expectedDirectories.Add(relative[..slash]);
+                if (entry.FullName.EndsWith('/')) expectedDirectories.Add(relative);
+                else expectedFiles.Add(relative);
+                string path = directory;
+                foreach (var segment in relative.Split('/'))
+                {
+                    path = Path.Combine(path, segment);
+                    if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                }
+                if (entry.FullName.EndsWith('/'))
+                {
+                    if (!Directory.Exists(path)) return false;
+                    continue;
+                }
+                if (!File.Exists(path) || new FileInfo(path).Length != entry.Length) return false;
+                using var expected = entry.Open();
+                using var actual = File.OpenRead(path);
+                if (!SameContent(expected,actual,entry.Length,left,right,token)) return false;
             }
-            if (entry.FullName.EndsWith('/'))
-            {
-                if (!Directory.Exists(path)) return false;
-                continue;
-            }
-            if (!File.Exists(path) || new FileInfo(path).Length != entry.Length) return false;
-            using var expected = entry.Open();
-            using var actual = File.OpenRead(path);
-            if (!SHA256.HashData(expected).AsSpan().SequenceEqual(SHA256.HashData(actual))) return false;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(left,clearArray:true);
+            ArrayPool<byte>.Shared.Return(right,clearArray:true);
         }
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int count = 0;
@@ -196,6 +272,7 @@ public static class Packages
         {
             foreach (var path in Directory.EnumerateFileSystemEntries(current))
             {
+                token.ThrowIfCancellationRequested();
                 if (++count > EntryLimit) return false;
                 string relative = SafePath(Path.GetRelativePath(directory,path).Replace('\\','/'));
                 if (!seen.Add(relative)) return false;

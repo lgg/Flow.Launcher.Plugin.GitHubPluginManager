@@ -83,6 +83,17 @@ try
         Check(z.GetEntry("plugin.json") != null && z.GetEntry("Images/icon.png") != null, "normalized archive");
     Zip(PathFor("wrapper.zip"), ("Folder/plugin.json",json),("Folder/Test.dll","dummy"),("Folder/Images/icon.png","image"));
     Check(Packages.Normalize(PathFor("wrapper.zip"),PathFor("flat.zip")).Version == valid.Version, "wrapper support");
+    Check(Packages.ValidateCanonical(PathFor("normalized.zip"))==valid &&
+        Packages.InspectCanonicalLayout(PathFor("flat.zip"))==valid,"canonical archive validation preserves manifest");
+    Reject(()=>Packages.ValidateCanonical(PathFor("wrapper.zip")),"saved archive validation rejects noncanonical layout");
+    using(var cancelledArchiveCheck=new CancellationTokenSource())
+    {
+        cancelledArchiveCheck.Cancel();
+        bool cancelled=false;
+        try { Packages.ValidateCanonical(PathFor("normalized.zip"),cancelledArchiveCheck.Token); }
+        catch(OperationCanceledException) { cancelled=true; }
+        Check(cancelled,"canonical archive validation honors cancellation");
+    }
     using (var z = ZipFile.OpenRead(PathFor("flat.zip"))) Check(z.GetEntry("Test.dll") != null, "flatten wrapper");
     foreach (var bad in new[] {"../evil.dll","/absolute","C:/evil.dll","folder/../../evil.dll",
         "file.dll:stream","CON","dir/AUX.txt","bad. /x","bad /x","a\\b"})

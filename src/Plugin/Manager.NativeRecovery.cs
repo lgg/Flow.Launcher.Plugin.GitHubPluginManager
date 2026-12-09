@@ -1,6 +1,7 @@
 using Flow.Launcher.Plugin;
 using GitHubPluginManager.Core;
 using System.IO;
+using System.Threading;
 using System.Windows;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
@@ -115,21 +116,16 @@ internal sealed partial class Manager
         RestartNotice("Native package ready",manifest.Name+" "+manifest.Version);
     }
 
-    private async Task WithNativeOperation(string id,Func<NativeOperation,Manifest,string,PluginMetadata?,Task> action)
+    private async Task WithNativeOperation(string id,Func<NativeOperation,Manifest,string,PluginMetadata?,Task> action,bool verifyPayload=true,CancellationToken token=default)
     {
         var op=NativePendingFor(id)??throw new InvalidOperationException("No pending native operation.");
         if(Modified(id))throw new InvalidOperationException("Restart Flow Launcher before recovery.");
         if(Store.Snapshot().Any(s=>string.Equals(s.PluginId,id,StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Plugin is bound to GitHub. Resolve the conflicting source.");
-        string input=await VerifiedArchiveAsync(op.Package.FileName,op.Package.Sha256),normalized=NewArchive();
-        try
-        {
-            var manifest=await Task.Run(()=>Packages.Normalize(input,normalized));
-            if(manifest.ID!=op.Package.PluginId||manifest.Version!=op.Package.Version)
-                throw new InvalidDataException("Native journal package identity changed.");
-            await action(op,manifest,input,Installed(id));
-        }
-        finally{DeleteTemporary(normalized);}
+        string input=await VerifiedArchiveAsync(op.Package.FileName,op.Package.Sha256,token);
+        var manifest=await ReadRecoveryManifest(input,op.Package.PluginId,op.Package.Version,verifyPayload||op.RestoreOriginal,token);
+        token.ThrowIfCancellationRequested();
+        await action(op,manifest,input,Installed(id));
     }
 
     internal Task ResumeNative(string id)=>WithNativeOperation(id,async (op,manifest,input,installed)=>

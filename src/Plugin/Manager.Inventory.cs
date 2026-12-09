@@ -265,12 +265,12 @@ internal sealed partial class Manager
     {
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher != null && !dispatcher.CheckAccess())
-            return dispatcher.InvokeAsync(action).Task;
+            return dispatcher.InvokeAsync(action,System.Windows.Threading.DispatcherPriority.Background).Task;
         action();
         return Task.CompletedTask;
     }
 
-    internal Task RefreshLabelsSafe()=>RefreshLabelsCore(null);
+    internal Task RefreshLabelsSafe()=>Task.Run(()=>RefreshLabelsCore(null));
 
     private async Task RefreshLabelsCore(HashSet<string>? dirty)
     {
@@ -280,17 +280,18 @@ internal sealed partial class Manager
         {
             if (Volatile.Read(ref stopped) != 0) return;
             var sources = Store.Snapshot();
-            List<PluginMetadata> plugins = [];
-            await OnUi(() => plugins = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata)));
+            var plugins = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata));
             var duplicates = plugins.Where(p => Packages.ValidId(p.ID)).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var checks = new List<(PluginMetadata Metadata, Source Source)>();
+            var eligible = new Dictionary<PluginMetadata,(string Directory,string Version)>(ReferenceEqualityComparer.Instance);
             foreach (var metadata in plugins)
             {
                 if (!Packages.ValidId(metadata.ID)) continue;
                 var source = sources.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
-                if (source?.Receipt != null && source.Pending == null && !Modified(metadata.ID) &&
-                    !duplicates.Contains(metadata.ID) && IsUserPlugin(metadata) && source.Receipt.Version == metadata.Version)
+                if (source == null || duplicates.Contains(metadata.ID) || !IsUserPlugin(metadata)) continue;
+                eligible[metadata]=(metadata.PluginDirectory,metadata.Version);
+                if (source.Receipt != null && source.Pending == null && !Modified(metadata.ID) && source.Receipt.Version == metadata.Version)
                     checks.Add((metadata,source));
             }
             var watched=checks.Select(x=>Path.TrimEndingDirectorySeparator(x.Metadata.PluginDirectory)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -302,7 +303,8 @@ internal sealed partial class Manager
                 string directory=metadata.PluginDirectory;
                 string canonical=Path.TrimEndingDirectorySeparator(directory);
                 if(dirty!=null&&!dirty.Contains(canonical))continue;
-                await Task.Run(()=>VerifyManaged(metadata,source,allowDisplayCache:true));
+                if (Volatile.Read(ref stopped)!=0) return;
+                VerifyManaged(metadata,source,allowDisplayCache:true);
             }
             await OnUi(() =>
             {
@@ -317,7 +319,8 @@ internal sealed partial class Manager
                     var metadata = group.First();
                     if (!Packages.ValidId(metadata.ID)) continue;
                     var source = current.SingleOrDefault(s => string.Equals(s.PluginId,metadata.ID,StringComparison.OrdinalIgnoreCase));
-                    if (source == null || !IsUserPlugin(metadata)) continue;
+                    if (source == null || !eligible.TryGetValue(metadata,out var location) ||
+                        location.Directory != metadata.PluginDirectory || location.Version != metadata.Version) continue;
                     var original = metadata.Description ?? "";
                     bool checkedMatch = source.Receipt is { } receipt && source.Pending == null && !Modified(metadata.ID) &&
                         verified.TryGetValue(metadata.ID,out var match) && match.Receipt == receipt &&

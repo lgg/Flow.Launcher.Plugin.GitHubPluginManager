@@ -26,6 +26,7 @@ internal sealed partial class Manager
     private readonly CancellationTokenSource lifetime = new();
     private readonly bool ownsGitHub;
     private Task? watchTask;
+    private Task? startupTask;
     private int stopped;
     private readonly Dictionary<string, string> notified = new(StringComparer.OrdinalIgnoreCase);
     private readonly string architecture = RuntimeInformation.ProcessArchitecture.ToString();
@@ -87,7 +88,7 @@ internal sealed partial class Manager
             value = GitHubClient.ValidateToken(value);
             string account = await GitHub.TestTokenAsync(value, token);
             token.ThrowIfCancellationRequested();
-            vault.Save(value);
+            await Task.Run(() => vault.Save(value),token);
             GitHub.SetToken(value);
             CredentialError = null;
             return account;
@@ -101,7 +102,7 @@ internal sealed partial class Manager
         try
         {
             if (Volatile.Read(ref stopped) != 0) throw new InvalidOperationException("Plugin is shutting down.");
-            vault.Clear();
+            await Task.Run(vault.Clear);
             GitHub.SetToken(null);
             CredentialError = null;
         }
@@ -129,6 +130,7 @@ internal sealed partial class Manager
     {
         StartPackageWatcher();
         watchTask ??= WatchLoop(lifetime.Token);
+        startupTask ??= ReconcileAfterStartup();
     }
     internal void StopWatch()
     {
@@ -141,6 +143,7 @@ internal sealed partial class Manager
     private async Task ReleaseResources()
     {
         if (watchTask != null) await watchTask;
+        if (startupTask != null) await startupTask;
         await mutations.WaitAsync();
         try { if (ownsGitHub) GitHub.Dispose(); }
         finally { mutations.Release(); }
@@ -212,7 +215,7 @@ internal sealed partial class Manager
 
     internal async Task Run(Func<Task> action,bool refreshLabels=true)
     {
-        try { await RunChecked(action,refreshLabels); }
+        try { await Task.Run(() => RunChecked(action,refreshLabels)); }
         catch (Exception ex)
         {
             api.LogError(nameof(Manager), ex.GetType().Name + ": " + ex.Message);
@@ -654,9 +657,9 @@ internal sealed partial class Manager
         if (!Directory.Exists(archiveRoot) || (File.GetAttributes(archiveRoot) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Archive directory is unavailable or redirected.");
     }
-    private Task<string> VerifiedArchiveAsync(string name,string hash)=>Task.Run(()=>VerifiedArchive(name,hash));
+    private Task<string> VerifiedArchiveAsync(string name,string hash,CancellationToken token=default)=>Task.Run(()=>VerifiedArchive(name,hash,token),token);
 
-    private string VerifiedArchive(string name, string hash)
+    private string VerifiedArchive(string name, string hash,CancellationToken token=default)
     {
         EnsureArchiveRoot();
         if (!name.EndsWith(".zip", StringComparison.Ordinal) ||
@@ -665,7 +668,7 @@ internal sealed partial class Manager
             throw new InvalidDataException("Invalid saved archive name.");
         string path = Path.Combine(archiveRoot, name);
         if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
-            !string.Equals(Packages.Hash(path), hash, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(Packages.Hash(path,token), hash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Saved archive is missing or its SHA-256 has changed.");
         return path;
     }

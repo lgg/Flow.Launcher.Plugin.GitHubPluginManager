@@ -1,29 +1,25 @@
 using Flow.Launcher.Plugin;
 using GitHubPluginManager.Core;
 using System.IO;
+using System.Threading;
 
 namespace Flow.Launcher.Plugin.GitHubPluginManager;
 
 internal sealed partial class Manager
 {
-    private async Task<Manifest> ReadRecoveryManifest(string archive,string id,string version)
+    private async Task<Manifest> ReadRecoveryManifest(string archive,string id,string version,bool verifyPayload=true,CancellationToken token=default)
     {
-        string normalized=NewArchive();
-        try
-        {
-            var manifest=await Task.Run(()=>Packages.Normalize(archive,normalized));
-            if(manifest.ID!=id||manifest.Version!=version)
-                throw new InvalidDataException("Saved recovery package identity changed.");
-            return manifest;
-        }
-        finally{DeleteTemporary(normalized);}
+        var manifest=await Task.Run(()=>verifyPayload?Packages.ValidateCanonical(archive,token):Packages.InspectCanonicalLayout(archive,token),token);
+        if(manifest.ID!=id||manifest.Version!=version)
+            throw new InvalidDataException("Saved recovery package identity changed.");
+        return manifest;
     }
 
     private async Task<bool> RestoreOriginalPackage(string id,Manifest target,Backup backup,string originalDirectory,
         PluginMetadata? installed,Func<Manifest,string,UserPlugin> package)
     {
         string archive=await VerifiedArchiveAsync(backup.FileName,backup.Sha256);
-        var original=await ReadRecoveryManifest(archive,id,backup.Version);
+        var original=await ReadRecoveryManifest(archive,id,backup.Version,verifyPayload:installed==null);
         string old=Path.Combine(pluginRoot,originalDirectory);
         if(Modified(id)||PathPresent(Destination(target)))
             throw new InvalidOperationException("Restart or resolve the conflicting target before restoring the original.");

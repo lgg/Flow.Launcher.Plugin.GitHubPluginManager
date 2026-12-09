@@ -260,7 +260,28 @@ try
     await manager.ReconcileAfterStartup();
     Check(manager.Require(repo).Pending!=null&&!flow.Modified.Contains(id),"startup does not finalize or mutate an invalid loaded install");
     File.WriteAllText(damagedPayload,"fixture 1.0.0 "+repo);
-    await manager.ReconcileAfterStartup();
+    using(var startupGate=new ManualResetEventSlim(false))
+    {
+        flow.PluginReadGate=startupGate;
+        flow.PluginReadEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? recovery=null;
+        try
+        {
+            var invocation=Task.Factory.StartNew(()=>manager.ReconcileAfterStartup(),CancellationToken.None,
+                TaskCreationOptions.None,TaskScheduler.Default);
+            await flow.PluginReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            recovery=await invocation.WaitAsync(TimeSpan.FromSeconds(2));
+            Check(!recovery.IsCompleted,"startup reconciliation returns without blocking its caller on host or package checks");
+            Check(manager.Require(repo).Pending!=null,"recovery journal is retained until verification completes");
+        }
+        finally
+        {
+            startupGate.Set();
+            flow.PluginReadGate=null;
+            flow.PluginReadEntered=null;
+            if(recovery!=null)await recovery;
+        }
+    }
     Check(manager.Installed(id)?.Version == "1.0.0"&&manager.Require(repo).Pending==null,"initial install finalizes after restart even without saved restart flag");
     await manager.RefreshLabelsSafe();
     var installedFixture = manager.Installed(id)!;
@@ -959,6 +980,8 @@ public class FakeFlow : DispatchProxy
     public List<UserPlugin> Catalog { get; } = [];
     public int CatalogReads;
     public int PluginReads;
+    public ManualResetEventSlim? PluginReadGate;
+    public TaskCompletionSource<bool>? PluginReadEntered;
     public ManualResetEventSlim? CatalogReadGate;
     public TaskCompletionSource<bool>? CatalogReadEntered;
     public Dictionary<string,byte[]> StoreDownloads {get;}=new(StringComparer.Ordinal);
@@ -1009,6 +1032,9 @@ public class FakeFlow : DispatchProxy
                 var removed=Installed[(string)args[0]!];removed.ActionKeywords?.Remove((string)args[1]!);return null;
             case "GetAllPlugins":
                 Interlocked.Increment(ref PluginReads);
+                PluginReadEntered?.TrySetResult(true);
+                if(PluginReadGate is { } pluginGate && !pluginGate.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Test plugin read gate was not released.");
                 return Installed.Values.Concat(AdditionalLoaded).Select(m =>
                 {
                     var pair = new PluginPair();

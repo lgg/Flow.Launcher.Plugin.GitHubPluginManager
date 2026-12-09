@@ -217,8 +217,7 @@ public partial class InventoryPanel : UserControl
     {
         try
         {
-            if(refreshLabels)await manager.RunChecked(action);
-            else await Task.Run(()=>manager.RunChecked(action,refreshLabels:false));
+            await Task.Run(()=>manager.RunChecked(action,refreshLabels));
         }
         finally
         {
