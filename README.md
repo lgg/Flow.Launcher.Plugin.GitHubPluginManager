@@ -165,7 +165,7 @@ See the [profile guide](docs/profiles.md) for supported formats, size limits, de
 | `ghpm source owner/repo` | Inspect releases and choose a package |
 | `ghpm install owner/repo` / `ghpm update owner/repo` | Track if needed, check releases and choose a ZIP |
 | `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build |
-| `ghpm updates` / `ghpm check` | Check releases or refresh without the cache |
+| `ghpm updates` / `ghpm check` | Use cached releases or conditionally revalidate |
 | `ghpm update all` | Prepare eligible batch updates |
 | `ghpm version owner/repo TAG` | Pin a release tag; use `latest` to clear |
 | `ghpm replace owner/repo` | Explicitly replace with an equal/older fork |

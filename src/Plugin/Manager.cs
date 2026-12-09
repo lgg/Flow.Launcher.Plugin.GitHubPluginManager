@@ -230,7 +230,7 @@ internal sealed partial class Manager
         try { return await GitHub.LatestAsync(source, architecture, refresh, token); }
         catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
         {
-            throw new TimeoutException("GitHub release check timed out. Check your connection, proxy or VPN and retry.",ex);
+            throw new TimeoutException("GitHub release check timed out (45 seconds per request). Check your connection, proxy or VPN and retry.",ex);
         }
     }
     internal Source Require(string repo) => Store.Find(repo) ?? throw new InvalidOperationException("Track this repository first with ghpm add.");
