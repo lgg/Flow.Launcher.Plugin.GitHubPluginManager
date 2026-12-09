@@ -299,10 +299,10 @@ internal sealed partial class Manager
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,lifetime.Token);
+            await DownloadPackage(repo,asset,raw,timeout.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            await GitHub.DownloadAsync(repo,asset,raw,timeout.Token);
-            var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            var manifest = await Task.Run(() => Packages.Prepare(raw,normalized,timeout.Token),timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
             ValidateIdentity(source,manifest);
             if(expectedVersion!=null&&Versions.Parse(manifest.Version)!=expectedVersion)throw new InvalidDataException("Package version changed after profile review.");
@@ -339,10 +339,10 @@ internal sealed partial class Manager
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,lifetime.Token);
+            await DownloadPackage(repo,asset,raw,timeout.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            await GitHub.DownloadAsync(repo,asset,raw,timeout.Token);
-            var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            var manifest = await Task.Run(() => Packages.Prepare(raw,normalized,timeout.Token),timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
             ValidateIdentity(source,manifest);
             if(expectedVersion!=null&&Versions.Parse(manifest.Version)!=expectedVersion)throw new InvalidDataException("Package version changed after profile review.");
@@ -398,7 +398,30 @@ internal sealed partial class Manager
         return (true,matches);
     }
 
-    internal sealed record PackageOperation(string Repo,string Stage,string Detail,DateTimeOffset Started,DateTimeOffset Updated);
+    private async Task DownloadPackage(string repo,Asset asset,string path,CancellationToken token,
+        Action<long>? transferred=null,Action? verifying=null,DownloadPolicy? policy=null)
+    {
+        policy??=Store.Downloads;
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);
+        await GitHub.DownloadAsync(repo,asset,path,linked.Token,transferred,verifying,
+            publicDownload:repo==SelfRepo,idleTimeout:policy.Idle,totalTimeout:policy.Total);
+    }
+
+    internal sealed record TransferProgress(long Bytes,long Size,DownloadPolicy Policy);
+    internal sealed record PackageOperation(string Repo,string Stage,string Detail,DateTimeOffset Started,DateTimeOffset Updated,TransferProgress? Transfer=null)
+    {
+        internal string Describe(DateTimeOffset now)
+        {
+            if(Transfer is not { } transfer)return Detail;
+            var elapsed=now-Started;
+            var quiet=now-Updated;
+            string Duration(TimeSpan value)=>TimeSpan.FromSeconds(Math.Max(0,Math.Floor(value.TotalSeconds))).ToString(@"hh\:mm\:ss");
+            string activity=quiet>=TimeSpan.FromSeconds(3)
+                ? "No data "+Duration(quiet)+" / "+Duration(transfer.Policy.Idle)
+                : transfer.Bytes==0?"Waiting for data":"Receiving data";
+            return $"{100L*transfer.Bytes/transfer.Size}% · {transfer.Bytes:N0} / {transfer.Size:N0} bytes · {activity} · elapsed {Duration(elapsed)} / {Duration(transfer.Policy.Total)}";
+        }
+    }
     private PackageOperation? packageOperation;
     internal PackageOperation? CurrentPackageOperation=>Volatile.Read(ref packageOperation);
 
@@ -419,17 +442,20 @@ internal sealed partial class Manager
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,lifetime.Token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            Report("Downloading plugin package",asset.Name+" · 0 / "+asset.Size+" bytes");
-            int lastPercent=-1;
-            await GitHub.DownloadAsync(repo, asset, raw, timeout.Token,transferred:bytes=>
+            var policy=Store.Downloads;
+            Report("Downloading plugin package",asset.Name+" · idle "+policy.IdleMinutes+" min · total "+policy.TotalMinutes+" min");
+            int lastMilestone=-1;
+            await DownloadPackage(repo,asset,raw,timeout.Token,transferred:bytes=>
             {
                 int percent=(int)(100L*bytes/asset.Size);
-                if(percent==lastPercent)return;
-                lastPercent=percent;
-                Volatile.Write(ref packageOperation,new(repo,stage,$"{percent}% · {bytes:N0} / {asset.Size:N0} bytes",started,DateTimeOffset.UtcNow));
-                if(percent%25==0||percent==100)api.LogInfo(nameof(Manager),repo+" · download "+percent+"%");
-            },verifying:()=>Report("Verifying downloaded package","Checking GitHub asset digest"),publicDownload:repo==SelfRepo);
+                Volatile.Write(ref packageOperation,new(repo,stage,asset.Name,started,DateTimeOffset.UtcNow,new(bytes,asset.Size,policy)));
+                int milestone=percent/25;
+                if(milestone>lastMilestone)
+                {
+                    lastMilestone=milestone;
+                    api.LogInfo(nameof(Manager),repo+" · download "+percent+"%");
+                }
+            },verifying:()=>Report("Verifying downloaded package","Checking GitHub asset digest"),policy:policy);
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
             Report("Validating plugin ZIP","Checking manifest, paths and payload");
             var manifest = await Task.Run(() => Packages.Prepare(raw, normalized,timeout.Token),timeout.Token);
@@ -546,6 +572,12 @@ internal sealed partial class Manager
             string failed=stage;
             Report("Package operation timed out",failed,popup:false);
             throw new TimeoutException(failed+" timed out. Use ghpm status to inspect the last stage.",ex);
+        }
+        catch(TimeoutException ex)
+        {
+            string failed=stage;
+            Report("Package operation timed out",failed+" · "+ex.Message,popup:false);
+            throw;
         }
         catch(Exception ex)
         {

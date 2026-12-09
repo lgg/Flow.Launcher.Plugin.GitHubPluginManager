@@ -1,4 +1,5 @@
 using Flow.Launcher.Plugin;
+using GitHubPluginManager.Core;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -11,6 +12,7 @@ public partial class SettingsPanel : UserControl
     private readonly IPublicAPI api;
     private bool ready;
     private bool busy;
+    private bool downloadBusy;
 
     internal SettingsPanel(Manager manager, IPublicAPI api, bool standalone = false)
     {
@@ -21,10 +23,11 @@ public partial class SettingsPanel : UserControl
         Labels.IsChecked = manager.Store.ShowLabels;
         Watch.IsChecked = manager.Store.Watch;
         VersionText.Text = "Installed manager version: " + manager.CurrentVersion;
+        RefreshDownloads();
         RefreshStatus();
         ready = true;
         Unloaded += (_, _) => TokenInput.Clear();
-        IsVisibleChanged+=(_,_)=>{if(IsVisible&&!busy){ready=false;Labels.IsChecked=manager.Store.ShowLabels;Watch.IsChecked=manager.Store.Watch;ready=true;}};
+        IsVisibleChanged+=(_,_)=>{if(IsVisible&&!busy){ready=false;Labels.IsChecked=manager.Store.ShowLabels;Watch.IsChecked=manager.Store.Watch;ready=true;if(!downloadBusy)RefreshDownloads();}};
     }
 
     private void RefreshStatus() => AuthStatus.Text = manager.CredentialError ??
@@ -91,6 +94,39 @@ public partial class SettingsPanel : UserControl
         Watch.IsChecked = manager.Store.Watch;
         ready = true;
     }
+
+    private void RefreshDownloads()
+    {
+        var policy=manager.Store.Downloads;
+        IdleMinutes.Text=policy.IdleMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        TotalMinutes.Text=policy.TotalMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        DownloadStatus.Text="";
+    }
+
+    private async Task SaveDownloads(DownloadPolicy policy)
+    {
+        if(downloadBusy)return;
+        if(!policy.IsValid){DownloadStatus.Text="Enter 1–120 whole minutes. No-data timeout must not exceed total download time.";return;}
+        downloadBusy=true;
+        DownloadFields.IsEnabled=false;
+        DownloadButtons.IsEnabled=false;
+        try
+        {
+            await Task.Run(()=>manager.Store.SetDownloadPolicy(policy));
+            RefreshDownloads();
+            DownloadStatus.Text="Saved. Applies to the next GitHub package download.";
+        }
+        catch(Exception){DownloadStatus.Text="Could not save download timeouts. Previous settings were kept.";}
+        finally{downloadBusy=false;DownloadFields.IsEnabled=true;DownloadButtons.IsEnabled=true;}
+    }
+
+    private async void SaveDownloads_Click(object sender,RoutedEventArgs e)
+    {
+        if(!int.TryParse(IdleMinutes.Text,out int idle)||!int.TryParse(TotalMinutes.Text,out int total))
+        {DownloadStatus.Text="Enter whole minutes for both timeouts.";return;}
+        await SaveDownloads(new(idle,total));
+    }
+    private async void ResetDownloads_Click(object sender,RoutedEventArgs e)=>await SaveDownloads(new());
 
     private async void Update_Click(object sender, RoutedEventArgs e)
     {

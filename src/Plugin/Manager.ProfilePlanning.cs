@@ -44,8 +44,10 @@ internal sealed partial class Manager
             string raw=NewArchive(),normalized=NewArchive();
             try
             {
-                await GitHub.DownloadAsync(source.Repo,asset,raw,token);
-                manifest=await Task.Run(()=>Packages.Normalize(raw,normalized),token);
+                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);
+                await DownloadPackage(source.Repo,asset,raw,timeout.Token);
+                timeout.CancelAfter(TimeSpan.FromMinutes(5));
+                manifest=await Task.Run(()=>Packages.Prepare(raw,normalized,timeout.Token),timeout.Token);
                 token.ThrowIfCancellationRequested();
                 if(GitHub.CredentialGeneration!=generation)throw new InvalidOperationException("GitHub authorization changed; compare the profile again.");
                 if(profileManifests.Count>200)profileManifests.Clear();

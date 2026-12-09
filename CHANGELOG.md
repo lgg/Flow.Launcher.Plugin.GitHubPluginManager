@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.3
+
+- Configure independent GitHub package inactivity and total transfer timeouts in Settings (defaults: 5 and 10 minutes, respectively). Inactivity resets only on received bytes; the total limit includes response headers and redirects and never resets. Changes apply to the next transfer.
+- Remove competing five-minute package-download deadlines and the hidden HTTP response-header deadline. Keep separate digest and preparation budgets, caller cancellation and partial-file cleanup.
+- Report actual byte progress, time without data and elapsed time against configured limits in `ghpm status`. Store the preferences locally without changing portable profiles.
+- Cover migration, persistence, invalid values, slow continuous transfers, initial/midstream stalls, total deadline and caller cancellation.
+
 ## 1.6.2
 
 - Report package download progress, digest verification, archive validation, backup, installation and staged-file verification separately. Use `ghpm status` for current or last operation details.

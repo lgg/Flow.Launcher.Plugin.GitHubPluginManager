@@ -482,9 +482,10 @@ internal sealed partial class Manager
         string raw = NewArchive(), normalized = NewArchive();
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            await GitHub.DownloadAsync(row.Repo,asset,raw,timeout.Token);
-            var manifest = await Task.Run(() => Packages.Normalize(raw,normalized));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            await DownloadPackage(row.Repo,asset,raw,timeout.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            var manifest = await Task.Run(() => Packages.Prepare(raw,normalized,timeout.Token),timeout.Token);
             ValidateIdentity(source,manifest);
             if (manifest.ID != metadata.ID)
                 throw new InvalidDataException("Release package ID does not match the installed plugin. Nothing was imported.");

@@ -134,11 +134,25 @@ try
     Check(Packages.Hash(PathFor("backup.zip")).Length == 64, "sha256");
 
     var storePath = PathFor("state");
+    Directory.CreateDirectory(storePath);
+    File.WriteAllText(Path.Combine(storePath,"sources.json"),"{\"Sources\":[],\"Watch\":false,\"ShowLabels\":true}");
     var store = new StateStore(storePath);
+    Check(store.Downloads==new DownloadPolicy(5,10),"old state migrates to five-minute idle and ten-minute total");
+    store.SetDownloadPolicy(new(3,15));
+    Check(new StateStore(storePath).Downloads==new DownloadPolicy(3,15),"download limits persist");
+    Reject(()=>store.SetDownloadPolicy(new(16,15)),"idle cannot exceed total");
+    Reject(()=>store.SetDownloadPolicy(new(0,10)),"zero idle rejected");
+    Reject(()=>store.SetDownloadPolicy(new(5,121)),"excessive total rejected");
+    Check(store.Downloads==new DownloadPolicy(3,15),"invalid settings keep previous policy");
     store.Put(source with { PluginId = valid.ID, Name = valid.Name, AssetPattern = "win-x64" });
     store.SetWatch(true);
     store.Put(new Source("another/repo"));
     Check(new StateStore(storePath).Watch, "watch persists through source change");
+    Check(new StateStore(storePath).Downloads==new DownloadPolicy(3,15),"source writes keep download settings");
+    store.SetPortablePreferences(new(true,false));
+    Check(store.Downloads==new DownloadPolicy(3,15),"portable preferences keep local download settings");
+    store.SetDownloadPolicy(new());
+    Check(new StateStore(storePath).Downloads==new DownloadPolicy(5,10),"reset persists defaults");
     Check(new StateStore(storePath).Find(source.Repo)?.PluginId == valid.ID, "source binding persists");
     Reject(() => store.Put(new Source("fork/repo", valid.ID.ToUpperInvariant())), "duplicate plugin binding");
     var bound = store.Find(source.Repo)!;
@@ -443,6 +457,49 @@ try
         catch(TimeoutException ex) { timedOut=ex.Message.Contains("no progress"); }
         Check(timedOut&&!File.Exists(partial),"stalled download times out and removes partial file");
     }
+    // A transfer can take longer than the idle budget as long as each gap is shorter.
+    using(var client=new GitHubClient(new FakeHandler(_=>new HttpResponseMessage(HttpStatusCode.OK)
+    {Content=new StreamContent(new StalledDownloadStream(bytes,TimeSpan.FromMilliseconds(250)))})))
+    {
+        var progress=new List<long>();
+        await client.DownloadAsync(source.Repo,downloadAsset,PathFor("slow-active.zip"),default,transferred:progress.Add,
+            idleTimeout:TimeSpan.FromSeconds(1),totalTimeout:TimeSpan.FromSeconds(10));
+        Check(progress.Count==bytes.Length+1&&File.ReadAllBytes(PathFor("slow-active.zip")).SequenceEqual(bytes),
+            "slow continuous transfer exceeds idle interval and succeeds");
+    }
+    using(var client=new GitHubClient(new FakeHandler(_=>new HttpResponseMessage(HttpStatusCode.OK)
+    {Content=new StreamContent(new StalledDownloadStream(bytes,TimeSpan.Zero,stopAfter:1))})))
+    {
+        long count=0;bool timedOut=false;string partial=PathFor("midstream-stall.zip");
+        try{await client.DownloadAsync(source.Repo,downloadAsset,partial,default,transferred:n=>count=n,idleTimeout:TimeSpan.FromMilliseconds(200));}
+        catch(TimeoutException ex){timedOut=ex.Message.Contains("no progress")&&ex.Message.Contains("1 /");}
+        Check(timedOut&&count==1&&!File.Exists(partial),"no-progress deadline fires after partial transfer and cleans up");
+    }
+    using(var client=new GitHubClient(new FakeHandler(_=>new HttpResponseMessage(HttpStatusCode.OK)
+    {Content=new StreamContent(new StalledDownloadStream(bytes,TimeSpan.FromMilliseconds(200)))})))
+    {
+        long count=0;bool timedOut=false;string partial=PathFor("total-deadline.zip");
+        try{await client.DownloadAsync(source.Repo,downloadAsset,partial,default,transferred:n=>count=n,
+            idleTimeout:TimeSpan.FromMilliseconds(600),totalTimeout:TimeSpan.FromMilliseconds(1100));}
+        catch(TimeoutException ex){timedOut=ex.Message.Contains("total limit");}
+        Check(timedOut&&count>0&&count<bytes.Length&&!File.Exists(partial),"total deadline is not reset by incoming data");
+    }
+    using(var client=new GitHubClient(new DelayedHeaderHandler()))
+    {
+        bool timedOut=false;string partial=PathFor("header-stall.zip");
+        try{await client.DownloadAsync(source.Repo,downloadAsset,partial,default,idleTimeout:TimeSpan.FromMilliseconds(100));}
+        catch(TimeoutException ex){timedOut=ex.Message.Contains("no progress")&&ex.Message.Contains("0 /");}
+        Check(timedOut&&!File.Exists(partial),"no-progress deadline includes waiting for response headers");
+    }
+    using(var client=new GitHubClient(new FakeHandler(_=>new HttpResponseMessage(HttpStatusCode.OK)
+    {Content=new StreamContent(new StalledDownloadStream())})))
+    {
+        using var cancellation=new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        bool cancelled=false;string partial=PathFor("cancelled-download.zip");
+        try{await client.DownloadAsync(source.Repo,downloadAsset,partial,cancellation.Token);}
+        catch(OperationCanceledException){cancelled=true;}
+        Check(cancelled&&!File.Exists(partial),"caller cancellation is not misreported as timeout");
+    }
     using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Redirect)
     { Headers = { Location = new Uri("https://untrusted.example/test") } })))
         await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset,PathFor("redirect.zip"),default), "reject external redirect");
@@ -655,8 +712,15 @@ sealed class FakeHandler(Func<HttpRequestMessage,HttpResponseMessage> respond) :
         Task.FromResult(respond(request));
 }
 
-sealed class StalledDownloadStream : Stream
+sealed class DelayedHeaderHandler : HttpMessageHandler
 {
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)
+    {await Task.Delay(Timeout.InfiniteTimeSpan,cancellationToken);throw new InvalidOperationException("Unreachable");}
+}
+
+sealed class StalledDownloadStream(byte[]? data=null,TimeSpan delay=default,int stopAfter=int.MaxValue) : Stream
+{
+    private int index;
     public override bool CanRead=>true;
     public override bool CanSeek=>false;
     public override bool CanWrite=>false;
@@ -664,7 +728,13 @@ sealed class StalledDownloadStream : Stream
     public override long Position {get=>throw new NotSupportedException();set=>throw new NotSupportedException();}
     public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken cancellationToken=default)
-    {await Task.Delay(Timeout.InfiniteTimeSpan,cancellationToken);return 0;}
+    {
+        if(data==null||index>=stopAfter){await Task.Delay(Timeout.InfiniteTimeSpan,cancellationToken);return 0;}
+        if(index==data.Length)return 0;
+        await Task.Delay(delay,cancellationToken);
+        buffer.Span[0]=data[index++];
+        return 1;
+    }
     public override Task<int> ReadAsync(byte[] buffer,int offset,int count,CancellationToken cancellationToken)=>ReadAsync(buffer.AsMemory(offset,count),cancellationToken).AsTask();
     public override void Flush()=>throw new NotSupportedException();
     public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();

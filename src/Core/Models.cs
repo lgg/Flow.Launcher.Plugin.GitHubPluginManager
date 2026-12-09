@@ -121,7 +121,21 @@ public sealed record PriorUpdateBinding(string? PluginId, string? Name, Backup? 
 public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind, PriorUpdateBinding? Prior = null, string? OriginalDirectory = null, bool AwaitingRestart = false, bool RestoreOriginal = false);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,
     bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null, bool Adopted = false, string? ReleaseTag = null);
-public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true);
+public sealed record DownloadPolicy(int IdleMinutes=5,int TotalMinutes=10)
+{
+    public const int DefaultIdleMinutes=5;
+    public const int DefaultTotalMinutes=10;
+    public const int MaxMinutes=120;
+    public TimeSpan Idle=>TimeSpan.FromMinutes(IdleMinutes);
+    public TimeSpan Total=>TimeSpan.FromMinutes(TotalMinutes);
+    public bool IsValid=>IdleMinutes is >=1 and <=MaxMinutes && TotalMinutes is >=1 and <=MaxMinutes && IdleMinutes<=TotalMinutes;
+    public void Validate()
+    {
+        if(!IsValid)throw new ArgumentOutOfRangeException(nameof(IdleMinutes),"Use 1–120 whole minutes; no-progress timeout must not exceed the total download timeout.");
+    }
+}
+public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true,
+    int DownloadIdleMinutes=DownloadPolicy.DefaultIdleMinutes,int DownloadTotalMinutes=DownloadPolicy.DefaultTotalMinutes);
 
 public sealed class StateStore
 {
@@ -196,6 +210,23 @@ public sealed class StateStore
     public Source? Find(string repo) { lock(gate) return state.Sources.FirstOrDefault(s => s.Repo == repo); }
     public bool Watch { get { lock (gate) return state.Watch; } }
     public bool ShowLabels { get { lock (gate) return state.ShowLabels; } }
+    // Network limits are local to this machine and are not part of portable plugin profiles.
+    public DownloadPolicy Downloads
+    {
+        get
+        {
+            lock(gate)
+            {
+                var policy=new DownloadPolicy(state.DownloadIdleMinutes,state.DownloadTotalMinutes);
+                return policy.IsValid?policy:new DownloadPolicy();
+            }
+        }
+    }
+    public void SetDownloadPolicy(DownloadPolicy policy)
+    {
+        policy.Validate();
+        lock(writeGate)Save(state with { DownloadIdleMinutes=policy.IdleMinutes,DownloadTotalMinutes=policy.TotalMinutes });
+    }
     public PortableAssets.ManagerPreferences PortablePreferences()
     { lock(gate) return new(state.Watch,state.ShowLabels); }
     public void SetPortablePreferences(PortableAssets.ManagerPreferences preferences)
