@@ -205,7 +205,7 @@ internal sealed partial class Manager
             if(!SameCatalog(item,StoreCatalog(entry.Id!))||Modified(manifest.ID)||
                 Store.Snapshot().Any(s=>string.Equals(s.PluginId,manifest.ID,StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("Native catalog or binding changed before staging; compare again.");
-            var pending=new NativeOperation(ToPending(normalized,manifest,update?"update":"install"),backup,originalDirectory,
+            var pending=new NativeOperation(await Task.Run(()=>ToPending(normalized,manifest,update?"update":"install"),timeout.Token),backup,originalDirectory,
                 item.Website,item.UrlSourceCode,item.UrlDownload,item.Author,item.Description);
             SaveNativeOperation(pending);
             string retained=normalized;

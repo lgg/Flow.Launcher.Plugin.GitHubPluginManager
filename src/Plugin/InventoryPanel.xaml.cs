@@ -34,14 +34,7 @@ public partial class InventoryPanel : UserControl
         this.api = api;
         InitializeComponent();
         ready = true;
-        Loaded += async (_,_) => await Work(async token =>
-        {
-            await ReloadLocal(token);
-            await manager.RefreshLabelsSafe();
-            token.ThrowIfCancellationRequested();
-            await ReloadLocal(token);
-            await Scan(false,token);
-        });
+        Loaded += async (_,_) => await Work(ReloadLocal);
         Unloaded += (_,_) => active?.Cancel();
         ShowSelection();
     }
@@ -65,7 +58,7 @@ public partial class InventoryPanel : UserControl
     {
         var old = entries.Where(x => x.Repo != null && (x.Identity != null || x.Error != null))
             .GroupBy(x => x.Repo!).ToDictionary(g => g.Key,g => g.First(),StringComparer.OrdinalIgnoreCase);
-        var local=await Task.Run(manager.LocalInventory,token);
+        var local=await manager.BrowseInventoryAsync(token);
         token.ThrowIfCancellationRequested();
         entries = local.Select(row => row.Repo != null && old.TryGetValue(row.Repo,out var prev) ?
             row with { Identity = row.UserPlugin ? prev.Identity : null, Error = row.UserPlugin ? prev.Error : null } : row).ToList();
@@ -220,9 +213,13 @@ public partial class InventoryPanel : UserControl
         return $"{state} · {release.Release.Tag} · {release.Assets.Count} ZIP(s)";
     }
 
-    private async Task Mutate(Func<Task> action)
+    private async Task Mutate(Func<Task> action,bool refreshLabels=true)
     {
-        try { await manager.RunChecked(action); }
+        try
+        {
+            if(refreshLabels)await manager.RunChecked(action);
+            else await Task.Run(()=>manager.RunChecked(action,refreshLabels:false));
+        }
         finally
         {
             releases.Clear();
@@ -304,7 +301,7 @@ public partial class InventoryPanel : UserControl
         if (selected?.Source is { } source)
         {
             bool enabled = Prerelease.IsChecked == true;
-            await Work(_ => Mutate(() => manager.Configure(source.Repo,prerelease: enabled)));
+            await Work(_ => Mutate(() => manager.Configure(source.Repo,prerelease: enabled),refreshLabels:false));
         }
     }
     private async void SaveFilter_Click(object sender,RoutedEventArgs e)
@@ -312,7 +309,7 @@ public partial class InventoryPanel : UserControl
         if (selected?.Source is { } source)
         {
             string? pattern = string.IsNullOrWhiteSpace(AssetPattern.Text) ? null : AssetPattern.Text.Trim();
-            await Work(_ => Mutate(() => manager.Configure(source.Repo,pattern: pattern,changePattern: true)));
+            await Work(_ => Mutate(() => manager.Configure(source.Repo,pattern: pattern,changePattern: true),refreshLabels:false));
         }
     }
     private async void Tag_Click(object sender,RoutedEventArgs e)
@@ -320,7 +317,7 @@ public partial class InventoryPanel : UserControl
         if(selected?.Source is { } source)
         {
             string? tag=string.IsNullOrWhiteSpace(ReleaseTag.Text)?null:ReleaseTag.Text.Trim();
-            await Work(_=>Mutate(()=>manager.Configure(source.Repo,releaseTag:tag,changeTag:true)));
+            await Work(_=>Mutate(()=>manager.Configure(source.Repo,releaseTag:tag,changeTag:true),refreshLabels:false));
         }
     }
     private async void Cancel_Click(object sender,RoutedEventArgs e)

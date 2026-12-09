@@ -89,7 +89,7 @@ internal sealed partial class Manager
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(installed.PluginDirectory)).Equals(op.OriginalDirectory,StringComparison.OrdinalIgnoreCase))return false;
         EnsureUserPlugin(installed);
         EnsureNoOtherPackageDirectories(installed.ID,installed.PluginDirectory);
-        var original=VerifiedArchive(op.Original.FileName,op.Original.Sha256);
+        var original=await VerifiedArchiveAsync(op.Original.FileName,op.Original.Sha256);
         return await Task.Run(()=>Packages.MatchesDirectory(original,installed.PluginDirectory,allowDiagnosticLogs:op.Original.AllowDiagnosticLogs));
     }
 
@@ -121,7 +121,7 @@ internal sealed partial class Manager
         if(Modified(id))throw new InvalidOperationException("Restart Flow Launcher before recovery.");
         if(Store.Snapshot().Any(s=>string.Equals(s.PluginId,id,StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Plugin is bound to GitHub. Resolve the conflicting source.");
-        string input=VerifiedArchive(op.Package.FileName,op.Package.Sha256),normalized=NewArchive();
+        string input=await VerifiedArchiveAsync(op.Package.FileName,op.Package.Sha256),normalized=NewArchive();
         try
         {
             var manifest=await Task.Run(()=>Packages.Normalize(input,normalized));

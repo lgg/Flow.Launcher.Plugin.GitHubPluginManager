@@ -360,6 +360,21 @@ internal sealed partial class Manager
         source.Receipt is { } receipt&&verified.TryGetValue(metadata.ID,out var match)&&match.Receipt==receipt&&
         match.Directory==metadata.PluginDirectory&&match.Version==metadata.Version;
 
+    private readonly object browseGate=new();
+    private Task<List<InventoryRow>>? browseInventory;
+
+    // Concurrent readers share one metadata-only scan. Cancelling one query does not cancel other readers.
+    internal Task<List<InventoryRow>> BrowseInventoryAsync(CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        lock(browseGate)
+        {
+            if(browseInventory==null||browseInventory.IsCompleted)
+                browseInventory=Task.Run(()=>LocalInventory(verifyPayload:false));
+            return browseInventory.WaitAsync(token);
+        }
+    }
+
     internal List<InventoryRow> LocalInventory()=>LocalInventoryFor(null);
     internal List<InventoryRow> LocalInventory(bool verifyPayload)=>LocalInventoryFor(null,verifyPayload);
 
@@ -431,7 +446,7 @@ internal sealed partial class Manager
 
     internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)
     {
-        var rows=await Task.Run(LocalInventory,token);
+        var rows=await BrowseInventoryAsync(token);
         using var limit = new SemaphoreSlim(4);
         var tasks = rows.Select(async row =>
         {

@@ -387,7 +387,7 @@ internal sealed partial class Manager
         EnsureUserPlugin(fresh);
         if (matches && !await Task.Run(() => Packages.MatchesDirectory(normalized,existing.PluginDirectory,allowDiagnosticLogs:true)))
             throw new InvalidOperationException("Installed files changed during verification. Try again.");
-        var receipt = matches ? MakeReceipt(normalized,manifest) : source.Receipt;
+        var receipt = matches ? await Task.Run(()=>MakeReceipt(normalized,manifest)) : source.Receipt;
         Store.Put(source with { PluginId = manifest.ID, Name = existing.Name, Adopted = true, Receipt = receipt });
         if (notify) api.ShowMsg("Plugin now managed",existing.Name + " " + existing.Version +
             (matches ? " · verified release files" : " · adopted; installed build unverified") + " · no restart needed.");
@@ -445,7 +445,7 @@ internal sealed partial class Manager
                         return false;
                     }
                     var backup = await MakeBackup(existing);
-                    var pending = ToPending(normalized, manifest, "replace") with
+                    var pending = (await Task.Run(()=>ToPending(normalized,manifest,"replace"),timeout.Token)) with
                     { OriginalDirectory=Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)) };
                     await EnsureOriginalUnchanged(existing,backup,source,timeout.Token);
                     Store.Put(source with { PluginId = manifest.ID, Name = manifest.Name, Backup = backup, Pending = pending });
@@ -473,7 +473,7 @@ internal sealed partial class Manager
                 EnsureUserPlugin(fresh);
                 await EnsureOriginalUnchanged(fresh,backupForUpdate,source,timeout.Token);
                 EnsureDestinationAvailable(manifest);
-                var journal = ToPending(normalized,manifest,"update") with
+                var journal = (await Task.Run(()=>ToPending(normalized,manifest,"update"),timeout.Token)) with
                 {
                     Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,
                         Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)))
@@ -490,7 +490,7 @@ internal sealed partial class Manager
                 if (Modified(manifest.ID)) throw new InvalidOperationException("Restart Flow Launcher before installing this plugin again.");
                 EnsureDestinationAvailable(manifest);
                 if(!InitialInstallAbsent(manifest))throw new InvalidOperationException("Initial installation is not absent. Restart or resolve conflicts.");
-                var pending = ToPending(normalized,manifest,"install") with
+                var pending = (await Task.Run(()=>ToPending(normalized,manifest,"install"),timeout.Token)) with
                 {
                     Prior = new PriorUpdateBinding(source.PluginId,source.Name,source.Backup,"")
                 };
@@ -632,7 +632,8 @@ internal sealed partial class Manager
             var manifest = await Task.Run(() => Packages.Normalize(raw, validated));
             if (manifest.ID != existing.ID || manifest.Version != existing.Version)
                 throw new InvalidDataException("Installed files do not match Flow's loaded metadata. Restart or repair before updating.");
-            var backup = new Backup(Path.GetFileName(validated), Packages.Hash(validated), manifest.Version, DateTimeOffset.UtcNow,AllowDiagnosticLogs:true);
+            var digest=await Task.Run(()=>Packages.Hash(validated));
+            var backup = new Backup(Path.GetFileName(validated), digest, manifest.Version, DateTimeOffset.UtcNow,AllowDiagnosticLogs:true);
             keep = true;
             return backup;
         }
@@ -653,6 +654,8 @@ internal sealed partial class Manager
         if (!Directory.Exists(archiveRoot) || (File.GetAttributes(archiveRoot) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Archive directory is unavailable or redirected.");
     }
+    private Task<string> VerifiedArchiveAsync(string name,string hash)=>Task.Run(()=>VerifiedArchive(name,hash));
+
     private string VerifiedArchive(string name, string hash)
     {
         EnsureArchiveRoot();

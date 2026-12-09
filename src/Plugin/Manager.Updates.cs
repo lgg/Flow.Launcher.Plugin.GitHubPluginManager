@@ -23,7 +23,7 @@ internal sealed partial class Manager
             !Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)).Equals(prior.OriginalDirectory,StringComparison.OrdinalIgnoreCase)) return false;
         if (staged.Backup is not { } backup || existing.Version != backup.Version) return false;
         EnsureNoOtherPackageDirectories(existing.ID,existing.PluginDirectory);
-        var archive = VerifiedArchive(backup.FileName,backup.Sha256);
+        var archive = await VerifiedArchiveAsync(backup.FileName,backup.Sha256);
         return await Task.Run(() => Packages.MatchesDirectory(archive,existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs));
     }
 

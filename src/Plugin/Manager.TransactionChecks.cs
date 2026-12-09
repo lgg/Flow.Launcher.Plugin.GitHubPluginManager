@@ -168,7 +168,7 @@ internal sealed partial class Manager
                         if(installed==null)continue;
                         var pending=source.Pending!;
                         if(!pending.RestoreOriginal&&installed.Version!=pending.Version)continue;
-                        await TryFinalizeLoadedGitHub(source,installed,VerifiedArchive(pending.FileName,pending.Sha256));
+                        await TryFinalizeLoadedGitHub(source,installed,await VerifiedArchiveAsync(pending.FileName,pending.Sha256));
                     }
                     catch(Exception ex){api.LogWarn(nameof(Manager),"Package still requires recovery: "+ex.Message);}
                 }

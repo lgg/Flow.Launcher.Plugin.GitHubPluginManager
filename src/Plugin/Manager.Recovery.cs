@@ -17,7 +17,7 @@ internal sealed partial class Manager
         if (existing.ID == ownId) throw new InvalidOperationException("The manager cannot uninstall itself for rollback. Use its saved ZIP manually.");
         if (Modified(existing.ID)) throw new InvalidOperationException("Restart Flow Launcher before rolling back.");
         var backup = source.Backup ?? throw new InvalidOperationException("No backup is available for this source.");
-        string input = VerifiedArchive(backup.FileName, backup.Sha256), normalized = NewArchive();
+        string input = await VerifiedArchiveAsync(backup.FileName,backup.Sha256), normalized = NewArchive();
         try
         {
             var manifest = await Task.Run(() => Packages.Normalize(input, normalized));
@@ -28,7 +28,7 @@ internal sealed partial class Manager
             if (await Task.Run(() => Packages.MatchesDirectory(normalized, existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs)))
                 throw new InvalidOperationException("The saved package is already installed.");
             var current = await MakeBackup(existing);
-            var pending = ToPending(normalized, manifest, "rollback") with
+            var pending = (await Task.Run(()=>ToPending(normalized,manifest,"rollback"))) with
             { OriginalDirectory=Path.GetFileName(Path.TrimEndingDirectorySeparator(existing.PluginDirectory)) };
             await EnsureOriginalUnchanged(existing,current,source,CancellationToken.None);
             Store.Put(source with { Pending = pending, Backup = current });
@@ -46,7 +46,7 @@ internal sealed partial class Manager
         var pending = source.Pending ?? throw new InvalidOperationException("No pending update, replacement or rollback.");
         var installed = Installed(pending.PluginId);
         if (Modified(pending.PluginId)) throw new InvalidOperationException("Restart Flow Launcher before resuming.");
-        var input = VerifiedArchive(pending.FileName, pending.Sha256);
+        var input = await VerifiedArchiveAsync(pending.FileName,pending.Sha256);
         if(installed!=null&&await TryFinalizeLoadedGitHub(source,installed,input))return;
         if (pending.Kind == "install")
         {
@@ -65,7 +65,7 @@ internal sealed partial class Manager
             EnsureNoOtherPackageDirectories(pending.PluginId,installed.PluginDirectory);
             await EnsureLegacyRecoveryPaths(source,pending,installed.PluginDirectory);
             var backup = source.Backup ?? throw new InvalidOperationException("The original backup is missing.");
-            var original = VerifiedArchive(backup.FileName, backup.Sha256);
+            var original = await VerifiedArchiveAsync(backup.FileName,backup.Sha256);
             if (installed.Version != backup.Version ||
                 !await Task.Run(() => Packages.MatchesDirectory(original, installed.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs)))
                 throw new InvalidOperationException("The installed files match neither saved package. No files were removed. Inspect the plugin or cancel the operation.");
@@ -107,7 +107,7 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Restart after removal before recovering the original package.");
         if (source.Pending.Kind=="install") throw new InvalidOperationException("A first installation has no original package to recover. Resume or cancel it.");
         var backup = source.Backup ?? throw new InvalidOperationException("No original backup is available.");
-        var input = VerifiedArchive(backup.FileName, backup.Sha256);
+        var input = await VerifiedArchiveAsync(backup.FileName,backup.Sha256);
         string normalized = NewArchive();
         try
         {
@@ -141,7 +141,7 @@ internal sealed partial class Manager
                 return;
             }
             await EnsureLegacyRecoveryPaths(source,source.Pending,null);
-            var recovery=ToPending(normalized, manifest, "rollback") with { OriginalDirectory=source.Pending.OriginalDirectory };
+            var recovery=(await Task.Run(()=>ToPending(normalized,manifest,"rollback"))) with { OriginalDirectory=source.Pending.OriginalDirectory };
             Store.Put(source with { Pending = recovery });
             string saved = normalized;
             normalized = "";

@@ -120,14 +120,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                         Action = _ => { manager.OpenManagerWindow(view); return true; } }];
                 case "installed":
                 case "untracked":
-                    return await Task.Run(() => InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),token),token);
+                    return await InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),token);
                 case "forks":
                     return await Review(query,token,keyword, "forks " + string.Join(" ",words.Skip(1)), null,
                         ct => InventoryResults(keyword,command,string.Join(" ",words.Skip(1)),ct));
                 case "import":
                     if (arg.Equals("all",StringComparison.OrdinalIgnoreCase))
                         return [Run("Import all verified GitHub candidates", "Review sources and confirm. Checks package IDs without installing files.", manager.ImportAll)];
-                    if (arg.Length == 0) return await Task.Run(() => InventoryResults(keyword,"untracked","",token),token);
+                    if (arg.Length == 0) return await InventoryResults(keyword,"untracked","",token);
                     var importRepo = Repositories.Parse(arg);
                     return await Review(query,token,keyword,"import " + importRepo,manager.Store.Find(importRepo),
                         ct => ImportResults(keyword,importRepo,ct));
@@ -137,7 +137,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     if (tail.Length > 0) throw new FormatException("Add one repository at a time.");
                     return [Run("Track " + repo, "Trust this source for future explicit installs and updates. No code is installed now.", () => manager.Add(repo))];
                 case "list":
-                    return await Task.Run(() => ListSources(keyword, string.Join(" ", words.Skip(1))),token);
+                    return await ListSources(keyword,string.Join(" ",words.Skip(1)),token);
                 case "self":
                     if (arg.Length != 0) return [Info("Unexpected arguments", "Use ghpm self.")];
                     return [Run("Check and update GitHub Plugin Manager", "Installed " + manager.CurrentVersion + " · official GitHub source", manager.UpdateSelf)];
@@ -152,7 +152,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 case "replace":
                     if (command == "update" && arg.Equals("all", StringComparison.OrdinalIgnoreCase))
                         return [Run("Update all eligible tracked plugins", "Uses one unambiguous ZIP per newer release; skips unbound, ambiguous and pending sources. Review each source first.", manager.UpdateAll)];
-                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
+                    if (arg.Length == 0) return await SourcePicker(keyword,command,token);
                     var sourceRepo = Repositories.Parse(arg);
                     var source = manager.Store.Find(sourceRepo);
                     if (source == null)
@@ -188,7 +188,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 case "recover":
                 case "cancel":
                 case "releases":
-                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
+                    if (arg.Length == 0) return await SourcePicker(keyword,command,token);
                     var target = manager.Require(Repositories.Parse(arg));
                     return command switch
                     {
@@ -204,7 +204,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                         _ => [Open("Open GitHub releases", target.Repo, "https://github.com/" + target.Repo + "/releases")]
                     };
                 case "prerelease":
-                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
+                    if (arg.Length == 0) return await SourcePicker(keyword,command,token);
                     var prereleaseSource = manager.Require(Repositories.Parse(arg));
                     tail = tail.ToLowerInvariant();
                     if (tail is not ("on" or "off"))
@@ -212,14 +212,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                                 Navigate(keyword, "Stable releases only", prereleaseSource.Repo, "prerelease " + prereleaseSource.Repo + " off")];
                     return [Run("Set prerelease " + tail, prereleaseSource.Repo, () => manager.Configure(prereleaseSource.Repo, prerelease: tail == "on"),refreshLabels:false)];
                 case "version":
-                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
+                    if (arg.Length == 0) return await SourcePicker(keyword,command,token);
                     var versionSource=manager.Require(Repositories.Parse(arg));
                     if(tail.Length==0)return [Info("Release policy for "+versionSource.Repo,"Current: "+(versionSource.ReleaseTag??"latest")+" · ghpm version owner/repo latest or TAG")];
                     string? releaseTag=tail.Equals("latest",StringComparison.OrdinalIgnoreCase)?null:tail;
                     if(!Releases.ValidTag(releaseTag))throw new FormatException("Invalid release tag.");
                     return [Run("Save release policy",releaseTag??"latest",()=>manager.Configure(versionSource.Repo,releaseTag:releaseTag,changeTag:true),refreshLabels:false)];
                 case "asset":
-                    if (arg.Length == 0) return await Task.Run(() => SourcePicker(keyword,command),token);
+                    if (arg.Length == 0) return await SourcePicker(keyword,command,token);
                     var assetSource = manager.Require(Repositories.Parse(arg));
                     if (tail.Length == 0) return [Info("Asset filter for " + assetSource.Repo,
                         "Current: " + (assetSource.AssetPattern ?? "(all compatible ZIPs)") + ". Type ghpm asset owner/repo REGEX or clear.")];
@@ -292,7 +292,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
 
     private async Task<List<Result>> InventoryResults(string keyword,string mode,string filter,CancellationToken token)
     {
-        var rows = mode == "forks" ? await manager!.Discover(false,token) : manager!.LocalInventory();
+        var rows = mode == "forks" ? await manager!.Discover(false,token) : await manager!.BrowseInventoryAsync(token);
+        token.ThrowIfCancellationRequested();
         var results = rows.Where(r => (mode != "forks" || r.Identity?.Fork == true) &&
             (mode != "untracked" || r.UserPlugin && r.Source?.PluginId == null) &&
             (r.Name.Contains(filter,StringComparison.OrdinalIgnoreCase) || r.Repository.Contains(filter,StringComparison.OrdinalIgnoreCase)))
@@ -312,7 +313,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
 
     private async Task<List<Result>> ImportResults(string keyword,string repo,CancellationToken token)
     {
-        var rows = manager!.LocalInventory().Where(r => r.UserPlugin && r.Repo == repo && r.Source?.PluginId == null).ToList();
+        var rows = (await manager!.BrowseInventoryAsync(token)).Where(r => r.UserPlugin && r.Repo == repo && r.Source?.PluginId == null).ToList();
         if (rows.Count != 1) return [Info("No unique untracked installed plugin", "Open ghpm gui to inspect source candidates.")];
         var row = rows[0] with { Identity = await manager.GitHub.RepositoryAsync(repo,false,token) };
         var selection = await manager.Latest(row.Source ?? new Source(repo),false,token);
@@ -322,11 +323,12 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             () => manager.Import(row,selection,asset))).ToList();
     }
 
-    private List<Result> ListSources(string keyword, string filter)
+    private async Task<List<Result>> ListSources(string keyword,string filter,CancellationToken token)
     {
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword,"Add a repository","No tracked sources yet.","add ")];
-        var local = manager.LocalInventory();
+        var local = await manager.BrowseInventoryAsync(token);
+        token.ThrowIfCancellationRequested();
         var results = new List<Result>();
         foreach (var source in sources)
         {
@@ -349,14 +351,15 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             results.OrderByDescending(x => x.Score).ThenBy(x => x.Title,StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private List<Result> SourcePicker(string keyword, string command)
+    private async Task<List<Result>> SourcePicker(string keyword,string command,CancellationToken token)
     {
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "No tracked repositories.", "add ")];
         if(command is "version" or "prerelease" or "asset" or "releases")
             return sources.Select(s=>Navigate(keyword,s.Name??s.Repo,s.Repo+" · "+(s.ReleaseTag??"latest")+
                 (s.Prerelease?" · prereleases":" · stable"),command+" "+s.Repo,100)).ToList();
-        var local = manager.LocalInventory(verifyPayload:false);
+        var local = await manager.BrowseInventoryAsync(token);
+        token.ThrowIfCancellationRequested();
         return sources.Where(s => command is not ("bind" or "adopt") || s.Pending == null)
             .Select(s =>
             {
@@ -370,7 +373,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     {
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "Track a source first.", "add ")];
-        var local = manager.LocalInventory();
+        var local = await manager.BrowseInventoryAsync(token);
         using var limit = new SemaphoreSlim(4);
         var tasks = sources.Select(async s =>
         {
