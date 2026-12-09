@@ -62,8 +62,8 @@ internal sealed partial class Manager
         if(current==null||current.Version!=existing.Version||current.PluginDirectory!=existing.PluginDirectory||Modified(existing.ID)||Require(source.Repo)!=source)
             throw new InvalidOperationException("Plugin or source changed while preparing backup.");
         EnsureUserPlugin(current);
-        EnsureNoOtherPackageDirectories(existing.ID,existing.PluginDirectory);
-        if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256),existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs),token))
+        EnsureNoOtherPackageDirectories(existing.ID,existing.PluginDirectory,token);
+        if(!await Task.Run(()=>Packages.MatchesDirectory(VerifiedArchive(backup.FileName,backup.Sha256,token),existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs,token:token),token))
             throw new InvalidOperationException("Original package changed after backup; review again.");
     }
 

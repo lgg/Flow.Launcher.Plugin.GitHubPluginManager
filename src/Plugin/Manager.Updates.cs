@@ -27,13 +27,15 @@ internal sealed partial class Manager
         return await Task.Run(() => Packages.MatchesDirectory(archive,existing.PluginDirectory,allowDiagnosticLogs:backup.AllowDiagnosticLogs));
     }
 
-    private async Task CompleteForwardUpdate(Source staged,PluginMetadata existing,Manifest manifest,string package,bool notify)
+    private async Task CompleteForwardUpdate(Source staged,PluginMetadata existing,Manifest manifest,string package,bool notify,Action<string>? progress=null)
     {
         // Flow installs the new directory before removing the old one; false is not proof of no mutation.
         try
         {
+            progress?.Invoke("Installing plugin update");
             if (!await api.UpdatePluginAsync(existing,ToUserPlugin(manifest,staged.Repo,package),package))
                 throw new InvalidOperationException("Flow rejected the update.");
+            progress?.Invoke("Verifying staged installation");
             await VerifyStagedPackage(manifest,package);
         }
         catch (Exception ex)
@@ -52,12 +54,14 @@ internal sealed partial class Manager
         if (notify) RestartNotice("Update ready",manifest.Name + " " + manifest.Version);
     }
 
-    private async Task CompleteInitialInstall(Source staged,Manifest manifest,string package,bool notify)
+    private async Task CompleteInitialInstall(Source staged,Manifest manifest,string package,bool notify,Action<string>? progress=null)
     {
         try
         {
+            progress?.Invoke("Installing plugin package");
             if (!api.InstallPlugin(ToUserPlugin(manifest,staged.Repo,package),package))
                 throw new InvalidOperationException("Flow rejected installation.");
+            progress?.Invoke("Verifying staged installation");
             await VerifyStagedPackage(manifest,package);
         }
         catch (Exception ex)

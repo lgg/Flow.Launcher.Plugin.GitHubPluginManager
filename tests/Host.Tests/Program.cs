@@ -440,7 +440,16 @@ try
     Check(api.InstallPlugin(new UserPlugin { ID = Manager.SelfId, Name = "GitHub Plugin Manager", Version = "1.0.0" },selfZip),"fixture self install");
     flow.Restart();
     var selfNew = Publish(Manager.SelfRepo,"1.2.0",Manager.SelfId,"GitHub Plugin Manager");
+    flow.PackageNotifications.Clear();
     await manager.UpdateSelf();
+    Check(flow.PackageNotifications.Contains("Downloading plugin package")&&
+        flow.PackageNotifications.Contains("Verifying downloaded package")&&
+        flow.PackageNotifications.Contains("Validating plugin ZIP")&&
+        flow.PackageNotifications.Contains("Backing up installed plugin")&&
+        flow.PackageNotifications.Contains("Verifying original package")&&
+        flow.PackageNotifications.Contains("Installing plugin update")&&
+        flow.PackageNotifications.Contains("Verifying staged installation")&&manager.CurrentPackageOperation?.Stage=="Package staged",
+        "self update exposes download, validation, backup, host installation and verification stages");
     Check(flow.Modified.Contains(Manager.SelfId),"self update prepared through host update API");
     Check(manager.Require(Manager.SelfRepo).Backup?.Version == "1.0.0","self update keeps rollback ZIP");
     flow.Restart();
@@ -980,6 +989,7 @@ public class FakeFlow : DispatchProxy
     public List<UserPlugin> Catalog { get; } = [];
     public int CatalogReads;
     public int PluginReads;
+    public System.Collections.Concurrent.ConcurrentQueue<string> PackageNotifications {get;}=new();
     public ManualResetEventSlim? PluginReadGate;
     public TaskCompletionSource<bool>? PluginReadEntered;
     public ManualResetEventSlim? CatalogReadGate;
@@ -1078,6 +1088,8 @@ public class FakeFlow : DispatchProxy
                     ReviewNotification?.TrySetResult(title);
                 return null;
             case "ShowMsg":
+                if(args[0] is string messageTitle)PackageNotifications.Enqueue(messageTitle);
+                return null;
             case "ShowMsgError":
             case "LogInfo":
             case "LogWarn":

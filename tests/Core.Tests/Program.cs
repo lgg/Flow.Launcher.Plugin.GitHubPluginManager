@@ -83,6 +83,11 @@ try
         Check(z.GetEntry("plugin.json") != null && z.GetEntry("Images/icon.png") != null, "normalized archive");
     Zip(PathFor("wrapper.zip"), ("Folder/plugin.json",json),("Folder/Test.dll","dummy"),("Folder/Images/icon.png","image"));
     Check(Packages.Normalize(PathFor("wrapper.zip"),PathFor("flat.zip")).Version == valid.Version, "wrapper support");
+    Check(Packages.Prepare(PathFor("good.zip"),PathFor("prepared.zip"))==valid&&
+        File.ReadAllBytes(PathFor("prepared.zip")).SequenceEqual(File.ReadAllBytes(PathFor("good.zip"))),
+        "canonical preparation preserves the exact compressed archive");
+    Check(Packages.Prepare(PathFor("wrapper.zip"),PathFor("prepared-wrapper.zip"))==valid&&
+        Packages.ValidateCanonical(PathFor("prepared-wrapper.zip"))==valid,"wrapper preparation still normalizes");
     Check(Packages.ValidateCanonical(PathFor("normalized.zip"))==valid &&
         Packages.InspectCanonicalLayout(PathFor("flat.zip"))==valid,"canonical archive validation preserves manifest");
     Reject(()=>Packages.ValidateCanonical(PathFor("wrapper.zip")),"saved archive validation rejects noncanonical layout");
@@ -410,11 +415,33 @@ try
         client.Invalidate(source.Repo);
         await client.LatestAsync(source,"X64",false,default);
         Check(requests == 2, "invalidate refreshes");
-        await client.DownloadAsync(source.Repo,downloadAsset,PathFor("download.zip"),default);
+        var transfer=new List<long>();
+        bool digestStage=false;
+        await client.DownloadAsync(source.Repo,downloadAsset,PathFor("download.zip"),default,transferred:transfer.Add,verifying:()=>digestStage=true);
+        Check(transfer.First()==0&&transfer.Last()==bytes.Length&&digestStage,"download reports bytes and digest stage");
         Check(File.ReadAllBytes(PathFor("download.zip")).SequenceEqual(bytes), "GitHub redirect and digest");
         await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset with { Digest = "sha256:" + new string('0',64) },PathFor("bad-digest.zip"),default), "reject digest mismatch");
         await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset with { Size = bytes.Length+1 },PathFor("bad-size.zip"),default), "reject size mismatch");
         await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset with { DownloadUrl = "https://github.com/other/repo/releases/download/v1/test.zip" },PathFor("bad-origin.zip"),default), "reject cross-repository asset");
+    }
+    using(var client=new GitHubClient(new FakeHandler(req=>
+    {
+        Check(req.RequestUri!.Host=="github.com"&&req.Headers.Authorization==null,"explicit public download never sends saved credentials");
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(bytes)};
+    })))
+    {
+        client.SetToken("github_pat_fixture_public_123456");
+        await client.DownloadAsync(source.Repo,downloadAsset,PathFor("public-with-token.zip"),default,publicDownload:true);
+        Check(File.ReadAllBytes(PathFor("public-with-token.zip")).SequenceEqual(bytes),"public asset downloads with token configured");
+    }
+    using(var client=new GitHubClient(new FakeHandler(_=>new HttpResponseMessage(HttpStatusCode.OK)
+    {Content=new StreamContent(new StalledDownloadStream())})))
+    {
+        bool timedOut=false;
+        string partial=PathFor("stalled.zip");
+        try { await client.DownloadAsync(source.Repo,downloadAsset,partial,default,idleTimeout:TimeSpan.FromMilliseconds(100)); }
+        catch(TimeoutException ex) { timedOut=ex.Message.Contains("no progress"); }
+        Check(timedOut&&!File.Exists(partial),"stalled download times out and removes partial file");
     }
     using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Redirect)
     { Headers = { Location = new Uri("https://untrusted.example/test") } })))
@@ -626,4 +653,21 @@ sealed class FakeHandler(Func<HttpRequestMessage,HttpResponseMessage> respond) :
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
         Task.FromResult(respond(request));
+}
+
+sealed class StalledDownloadStream : Stream
+{
+    public override bool CanRead=>true;
+    public override bool CanSeek=>false;
+    public override bool CanWrite=>false;
+    public override long Length=>throw new NotSupportedException();
+    public override long Position {get=>throw new NotSupportedException();set=>throw new NotSupportedException();}
+    public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken cancellationToken=default)
+    {await Task.Delay(Timeout.InfiniteTimeSpan,cancellationToken);return 0;}
+    public override Task<int> ReadAsync(byte[] buffer,int offset,int count,CancellationToken cancellationToken)=>ReadAsync(buffer.AsMemory(offset,count),cancellationToken).AsTask();
+    public override void Flush()=>throw new NotSupportedException();
+    public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+    public override void SetLength(long value)=>throw new NotSupportedException();
+    public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
 }

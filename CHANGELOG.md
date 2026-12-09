@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.2
+
+- Report package download progress, digest verification, archive validation, backup, installation and staged-file verification separately. Use `ghpm status` for current or last operation details.
+- Fail a download that makes no progress for 30 seconds; remove partial downloads and use asynchronous file writes. The manager's public self-update asset uses the public download route even with a GitHub token configured.
+- Preserve already canonical ZIPs byte-for-byte instead of recompressing them, including backups; validate all payloads and keep recovery checks intact.
+- Honor cancellation during package preparation and backup verification; give download and preparation separate time budgets.
+- Add stalled-stream, canonical archive, public download and self-update stage regressions.
+
 ## 1.6.1
 
 - Run post-restart recovery and label verification on workers, track startup work through shutdown, and wait asynchronously for the transaction gate.

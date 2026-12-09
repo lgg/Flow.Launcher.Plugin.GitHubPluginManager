@@ -78,7 +78,7 @@ ghpm source owner/repo
 
 Tracking does not install code. Select the compatible release package, review its plugin identity and approve installation if you trust the source. Use `ghpm bind owner/repo` to link an existing installation for tracking, or `ghpm adopt owner/repo` to accept the installed build for future managed updates. Neither reinstalls the plugin; adoption does not prove the installed build's origin.
 
-To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). The open launcher automatically replaces the checking status with the results when the check finishes. Choose the release ZIP directly. If you have switched to another query, the **Review results** notification lets you return to the completed check. Checks and downloads report their status; tracking alone never installs a plugin.
+To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). The open launcher automatically replaces the checking status with the results when the check finishes. Choose the release ZIP directly. If you have switched to another query, the **Review results** notification lets you return to the completed check. Checks and downloads report their status; use `ghpm status` to see download progress, validation, backup or installation details. Tracking alone never installs a plugin.
 
 Check for updates with `ghpm updates`, or prepare eligible batch updates with `ghpm update all`.
 
