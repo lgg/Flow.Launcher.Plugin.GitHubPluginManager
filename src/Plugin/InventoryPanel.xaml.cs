@@ -137,6 +137,9 @@ public partial class InventoryPanel : UserControl
         Prerelease.IsChecked = selected?.Source?.Prerelease == true;
         AssetPattern.Text = selected?.Source?.AssetPattern ?? "";
         ReleaseTag.Text = selected?.Source?.ReleaseTag ?? "";
+        BackupPolicy.SelectedIndex=selected?.Source?.KeepBackups switch{true=>1,false=>2,_=>0};
+        BackupEffective.Text=selected?.Source is { } source?
+            "Effective: "+(manager.Store.RetainBackups(source)?"keep":"do not keep")+" previous versions after successful updates.":"";
         ReleaseStatus.Text = selected?.Repo is { } repo && releaseStatuses.TryGetValue(repo,out var status) ?
             status : "Check the selected source to choose a release ZIP.";
         RefreshActions();
@@ -180,6 +183,7 @@ public partial class InventoryPanel : UserControl
         RepoButton.Visibility = selected?.Repo != null ? Visibility.Visible : Visibility.Collapsed;
         ChannelButton.IsEnabled = FilterButton.IsEnabled = Prerelease.IsEnabled = AssetPattern.IsEnabled = !busy && selected?.Source != null && !pending;
         TagButton.IsEnabled=ReleaseTag.IsEnabled=!busy&&selected?.Source!=null&&!pending&&selected.Repo!=Manager.SelfRepo;
+        BackupPolicyButton.IsEnabled=BackupPolicy.IsEnabled=!busy&&selected?.Source!=null&&!pending;
         CancelButton.IsEnabled = !busy && pending && selected?.Source?.Pending?.RestoreOriginal!=true && (selected?.Version != "Not installed" || selected?.Source?.Pending?.Kind=="install");
     }
 
@@ -318,6 +322,12 @@ public partial class InventoryPanel : UserControl
             string? tag=string.IsNullOrWhiteSpace(ReleaseTag.Text)?null:ReleaseTag.Text.Trim();
             await Work(_=>Mutate(()=>manager.Configure(source.Repo,releaseTag:tag,changeTag:true),refreshLabels:false));
         }
+    }
+    private async void BackupPolicy_Click(object sender,RoutedEventArgs e)
+    {
+        if(selected?.Source is not { } source)return;
+        bool? retain=BackupPolicy.SelectedIndex switch{1=>true,2=>false,_=>null};
+        await Work(_=>Mutate(()=>manager.SetBackupPolicy(source.Repo,retain),refreshLabels:false));
     }
     private async void Cancel_Click(object sender,RoutedEventArgs e)
     { if (selected?.Repo is { } repo) await Work(_ => Mutate(() => manager.Cancel(repo))); }

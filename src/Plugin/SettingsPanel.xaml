@@ -18,6 +18,8 @@
         <Separator Margin="0,12,0,16"/>
         <TextBlock Text="GitHub authentication" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
         <TextBlock x:Name="AuthStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <TextBlock x:Name="ApiUsageText" TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,6"/>
+        <Button Content="Refresh local API statistics" Click="RefreshApiUsage_Click" HorizontalAlignment="Left" Margin="0,0,0,10" Padding="12,5"/>
         <TextBlock Text="Personal access token" Margin="0,0,0,4"/>
         <PasswordBox x:Name="TokenInput" MaxLength="1024" MinHeight="30" Padding="6,4"
             Background="{DynamicResource Color02B}" Foreground="{DynamicResource Color05B}"
@@ -34,7 +36,28 @@
         <CheckBox x:Name="Labels" Content="Show tracked / managed labels in Flow Launcher Plugins" Checked="Labels_Changed" Unchecked="Labels_Changed" Margin="0,0,0,8"/>
         <TextBlock Text="Labels update in memory only. Reopen Flow Launcher settings if the existing cards do not refresh." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,8"/>
         <CheckBox x:Name="Watch" Content="Notify me about new releases" Checked="Watch_Changed" Unchecked="Watch_Changed" Margin="0,0,0,8"/>
-        <TextBlock Text="Checks run periodically while Flow Launcher is running. Installation always requires an explicit action." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,12"/>
+        <TextBlock Text="Optional background checks run at most once per 24 hours, including across restarts. Installation always requires an explicit action." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,12"/>
+        <Separator Margin="0,4,0,16"/>
+        <TextBlock Text="Backups and notifications" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+        <StackPanel x:Name="OperationFields">
+            <CheckBox x:Name="KeepBackups" Content="Keep previous-version plugin backups by default" Margin="0,0,0,6"/>
+            <TextBlock Text="Override this per repository in Plugins → Source settings. Temporary recovery packages remain until an update is verified after restart. Disabling retention does not retroactively delete existing archives." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,12"/>
+            <TextBlock Text="Show notifications for:" FontWeight="SemiBold" Margin="0,0,0,8"/>
+            <WrapPanel>
+                <CheckBox x:Name="NotifyProgress" Content="Check and install progress" Width="250" Margin="0,0,0,8"/>
+                <CheckBox x:Name="NotifyReview" Content="Release review complete" Width="250" Margin="0,0,0,8"/>
+                <CheckBox x:Name="NotifySource" Content="Source / settings changes" Width="250" Margin="0,0,0,8"/>
+                <CheckBox x:Name="NotifyRestart" Content="Installation ready / restart" Width="250" Margin="0,0,0,8"/>
+                <CheckBox x:Name="NotifyRecovery" Content="Recovery complete / cleared" Width="250" Margin="0,0,0,8"/>
+                <CheckBox x:Name="NotifyBatch" Content="Batch / no-update results" Width="250" Margin="0,0,0,8"/>
+            </WrapPanel>
+            <TextBlock Text="New release alerts are controlled above. Errors and confirmation dialogs stay visible. Full progress is always available via ghpm status." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,10"/>
+        </StackPanel>
+        <WrapPanel x:Name="OperationButtons">
+            <Button Content="Save preferences" Click="SaveOperations_Click" Margin="0,0,8,6" Padding="12,5"/>
+            <Button Content="Restore defaults" Click="ResetOperations_Click" Margin="0,0,8,6" Padding="12,5"/>
+        </WrapPanel>
+        <TextBlock x:Name="OperationPreferencesStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
         <Separator Margin="0,4,0,16"/>
         <TextBlock Text="Download timeouts" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
         <TextBlock Text="GitHub release packages, including self-updates. Changes apply to the next download." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,10"/>

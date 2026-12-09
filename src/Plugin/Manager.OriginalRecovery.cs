@@ -55,7 +55,7 @@ internal sealed partial class Manager
         {
             if(Require(source.Repo)!=source)throw new InvalidOperationException("Original recovery journal changed during verification.");
             Store.Put(BeforeForwardUpdate(source));
-            api.ShowMsg("Original package restored",backup.Version+" · verified after restart.");
+            Notify(NoticeKind.Recovery,"Original package restored",backup.Version+" · verified after restart.");
         }
         else
         {
@@ -73,7 +73,7 @@ internal sealed partial class Manager
         {
             if(NativePendingFor(op.Package.PluginId)!=op)throw new InvalidOperationException("Original native recovery journal changed during verification.");
             ClearNativeOperation(op);
-            api.ShowMsg("Original native package restored",backup.Version+" · verified after restart.");
+            Notify(NoticeKind.Recovery,"Original native package restored",backup.Version+" · verified after restart.");
         }
         else
         {

@@ -157,6 +157,16 @@ try
     store.RecordBackgroundCheck(checkedAt);
     store.RecordApiPause(checkedAt.AddMinutes(15));
     Check(new StateStore(storePath).LastBackgroundCheck==checkedAt&&new StateStore(storePath).ApiPauseUntil==checkedAt.AddMinutes(15),"background cadence and cooldown persist");
+    Check(store.KeepBackups&&!store.Notifications.Progress&&!store.Notifications.ReviewComplete&&store.Notifications.RestartRequired,
+        "migration defaults to retained backups and quiet notifications");
+    store.SetOperationPreferences(false,new(Progress:true,ReviewComplete:true,RestartRequired:false));
+    var policyStore=new StateStore(storePath);
+    Check(!policyStore.KeepBackups&&policyStore.Notifications.Allows(NoticeKind.Progress)&&!policyStore.Notifications.Allows(NoticeKind.RestartRequired),
+        "backup and notification preferences persist");
+    Check(!policyStore.RetainBackups(source)&&policyStore.RetainBackups(source with{KeepBackups=true})&&!policyStore.RetainBackups(source with{KeepBackups=false}),
+        "per-source override wins over global backup default");
+    store.SetOperationPreferences(true,new());
+    Check(!store.RetainBackups(source with{KeepBackups=false})&&store.RetainBackups(source),"global keep with source opt-out");
     Check(new StateStore(storePath).Find(source.Repo)?.PluginId == valid.ID, "source binding persists");
     Reject(() => store.Put(new Source("fork/repo", valid.ID.ToUpperInvariant())), "duplicate plugin binding");
     var bound = store.Find(source.Repo)!;

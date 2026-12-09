@@ -149,7 +149,7 @@ internal sealed partial class Manager
         if(!await NativeOriginalIntact(op,installed,manifest))
             throw new InvalidOperationException("Cannot cancel while native package files conflict with the original state.");
         ClearNativeOperation(op);
-        api.ShowMsg("Native recovery cleared","Saved archives retained.");
+        Notify(NoticeKind.Recovery,"Native recovery cleared","Saved archives retained.");
     });
 
     internal Task RecoverNative(string id)=>WithNativeOperation(id,async (op,target,_,installed)=>

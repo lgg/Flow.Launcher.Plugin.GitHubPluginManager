@@ -129,8 +129,10 @@ internal sealed partial class Manager
         EnsureLoadedUnchanged(installed);
         if(Require(source.Repo)!=source)throw new InvalidOperationException("Recovery journal changed while checking the loaded package.");
         token.ThrowIfCancellationRequested();
-        Store.Put(source with{Pending=null,Name=manifest.Name,Receipt=ReplacementReceipt(pending)});
-        api.ShowMsg("Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
+        bool retain=Store.RetainBackups(source);
+        Store.Put(source with{Pending=null,Name=manifest.Name,Receipt=ReplacementReceipt(pending),Backup=retain?source.Backup:null});
+        if(!retain)ReleaseUnreferencedArchives(source.Backup?.FileName,source.Receipt?.FileName,pending.Prior?.Backup?.FileName,pending.FileName);
+        Notify(NoticeKind.Recovery,"Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
         return true;
     }
 
@@ -145,7 +147,8 @@ internal sealed partial class Manager
         if(NativePendingFor(operation.Package.PluginId)!=operation)throw new InvalidOperationException("Native recovery journal changed during verification.");
         token.ThrowIfCancellationRequested();
         ClearNativeOperation(operation);
-        api.ShowMsg("Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
+        if(!Store.KeepBackups)ReleaseUnreferencedArchives(operation.Original?.FileName,operation.Package.FileName);
+        Notify(NoticeKind.Recovery,"Recovery complete",manifest.Name+" "+manifest.Version+" · verified after restart.");
         return true;
     }
 

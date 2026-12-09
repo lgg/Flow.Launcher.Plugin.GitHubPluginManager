@@ -200,7 +200,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     {
                         "remove" => [Run("Stop tracking " + target.Repo, "Does not uninstall the plugin or delete backups.", () => manager.Remove(target.Repo))],
                         "rollback" => target.Backup == null
-                            ? [Info("No saved backup", "A backup is created before each managed update.")]
+                            ? [Info("No saved backup", "No retained rollback package. Check source backup settings.")]
                             : [Run("Rollback to " + target.Backup.Version, target.Repo + " — uninstall current version while keeping plugin data files, restart, then resume.", () => manager.Rollback(target.Repo))],
                         "resume" => target.Pending == null
                             ? [Info("No pending operation", target.Repo)]
@@ -531,7 +531,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         try
         {
             PublishReview(keyword,command+" "+repo,[Info("Tracking GitHub source",repo)]);
-            context.API.ShowMsg("Tracking GitHub source",repo + " · preparing release check.");
+            manager!.Notify(NoticeKind.Progress,"Tracking GitHub source",repo+" · preparing release check.");
             await manager!.TrackForReview(repo);
             var source = manager.Require(repo);
             var key = ReviewIdentity(keyword,command + " " + repo,source);
@@ -582,7 +582,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             task = started.Task;
             if (!started.Started) return;
             PublishReview(keyword,key.Command,[Info("Checking GitHub…",key.Command)]);
-            context.API.ShowMsg("Checking GitHub",key.Command + " · waiting for release information.");
+            manager!.Notify(NoticeKind.Progress,"Checking GitHub",key.Command+" · waiting for release information.");
             await task;
             if (Volatile.Read(ref disposed) != 0) return;
             if (IsCurrent(key) && ReferenceEquals(reviews.Find(key),task))
@@ -593,7 +593,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 Func<CancellationToken,Task<List<Result>>> nextWork=key.Source!=null&&SourceCommand(key.Command)
                     ?ct=>SourceResults(keyword,key.Source.Repo,key.Command.Split(' ',2)[0],ct,refresh:true):work;
                 PublishReview(keyword,key.Command,ReviewResults(keyword,key.Command,key.Source,nextWork));
-                context.API.ShowMsgWithButton("GitHub check complete","Review results",
+                manager!.NotifyButton(NoticeKind.ReviewComplete,"GitHub check complete","Review results",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);
             }
             else NotifyInvalidated(keyword,key,publish:reviews.Find(key)==null||!IsCurrent(key));

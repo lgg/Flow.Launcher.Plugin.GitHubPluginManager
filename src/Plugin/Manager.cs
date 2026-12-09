@@ -118,7 +118,7 @@ internal sealed partial class Manager
         if (Modified(ownId)) throw new InvalidOperationException("Restart Flow Launcher to finish the pending self-update.");
         var source = Require(SelfRepo);
         EnsureNotPending(source);
-        api.ShowMsg("Checking GitHub Plugin Manager","Looking for a newer manager release.");
+        Notify(NoticeKind.Progress,"Checking GitHub Plugin Manager","Looking for a newer manager release.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var selected = await Latest(source, false, timeout.Token);
         if (selected == null || selected.Assets.Count != 1)
@@ -126,7 +126,7 @@ internal sealed partial class Manager
         var current = Versions.Parse(CurrentVersion);
         var target = Versions.Parse(selected.Release.Tag, true);
         if (target == null || current == null) throw new InvalidOperationException("Unable to compare manager release versions.");
-        if (target <= current) { api.ShowMsg("GitHub Plugin Manager", "You already have the latest matching version (" + CurrentVersion + ")."); return; }
+        if (target <= current) { Notify(NoticeKind.BatchResult,"GitHub Plugin Manager", "You already have the latest matching version (" + CurrentVersion + ")."); return; }
         await Apply(SelfRepo, selected.Release, selected.Assets[0], false,expectedVersion:target,allowAdoption:false);
     }
 
@@ -153,10 +153,27 @@ internal sealed partial class Manager
         try { if (ownsGitHub) GitHub.Dispose(); }
         finally { mutations.Release(); }
     }
+    internal void Notify(NoticeKind kind,string title,string message)
+    {
+        if(Store.Notifications.Allows(kind))api.ShowMsg(title,message);
+    }
+    internal void NotifyButton(NoticeKind kind,string title,string button,Action action,string message)
+    {
+        if(Store.Notifications.Allows(kind))api.ShowMsgWithButton(title,button,action,message);
+    }
+
+    internal Task SetBackupPolicy(string repo,bool? retain)
+    {
+        var source=Require(repo);
+        EnsureNotPending(source);
+        if(source.KeepBackups!=retain)Store.Put(source with{KeepBackups=retain});
+        return Task.CompletedTask;
+    }
+
     internal Task SetWatch(bool enabled)
     {
         Store.SetWatch(enabled);
-        api.ShowMsg("Release notifications", enabled ? "Enabled. Checks run periodically while Flow is running." : "Disabled.");
+        Notify(NoticeKind.SourceChanges,"Release notifications", enabled ? "Enabled. Checks run periodically while Flow is running." : "Disabled.");
         return Task.CompletedTask;
     }
     private async Task WatchLoop(CancellationToken token)
@@ -255,7 +272,7 @@ internal sealed partial class Manager
     internal Task Add(string repo)
     {
         if (Store.Find(repo) == null) Store.Put(new Source(repo));
-        api.ShowMsg("Repository tracked", repo + " — open ghpm source " + repo + " to select a release.");
+        Notify(NoticeKind.SourceChanges,"Repository tracked", repo + " — open ghpm source " + repo + " to select a release.");
         return Task.CompletedTask;
     }
 
@@ -266,7 +283,7 @@ internal sealed partial class Manager
         if (changePattern) Releases.AssetFilter(pattern);
         if(changeTag && (!Releases.ValidTag(releaseTag) || repo==SelfRepo&&releaseTag!=null))throw new FormatException("Invalid tag or self-update pin.");
         Store.Put(source with { Prerelease = prerelease ?? source.Prerelease, AssetPattern = changePattern ? pattern : source.AssetPattern,ReleaseTag=changeTag?releaseTag:source.ReleaseTag });
-        api.ShowMsg("Source settings saved", repo);
+        Notify(NoticeKind.SourceChanges,"Source settings saved", repo);
         return Task.CompletedTask;
     }
 
@@ -278,7 +295,7 @@ internal sealed partial class Manager
         Store.Remove(repo);
         GitHub.Invalidate(repo);
         // Keep backups on disk; untracking is not an uninstall or backup deletion.
-        api.ShowMsg("Source removed", "The installed plugin and local backup archives were kept.");
+        Notify(NoticeKind.SourceChanges,"Source removed", "The installed plugin and local backup archives were kept.");
         return Task.CompletedTask;
     }
 
@@ -314,7 +331,7 @@ internal sealed partial class Manager
             var existing = Installed(manifest.ID);
             if (existing == null)
             {
-                api.ShowMsg("No installed match",manifest.Name + " is not loaded. Use install if desired. Nothing was changed.");
+                Notify(NoticeKind.SourceChanges,"No installed match",manifest.Name + " is not loaded. Use install if desired. Nothing was changed.");
                 return false;
             }
             EnsureUserPlugin(existing);
@@ -327,7 +344,7 @@ internal sealed partial class Manager
             ValidateIdentity(source,manifest);
             if (Modified(existing.ID)) throw new InvalidOperationException("Restart Flow Launcher before binding.");
             Store.Put(source with { PluginId = manifest.ID, Name = existing.Name });
-            api.ShowMsg("Source bound",existing.Name + " " + existing.Version + " · installed files unchanged.");
+            Notify(NoticeKind.SourceChanges,"Source bound",existing.Name + " " + existing.Version + " · installed files unchanged.");
             return true;
         }
         finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
@@ -354,7 +371,7 @@ internal sealed partial class Manager
             var existing = Installed(manifest.ID);
             if (existing == null)
             {
-                api.ShowMsg("No installed match","Install the plugin first. No files or sources changed.");
+                Notify(NoticeKind.SourceChanges,"No installed match","Install the plugin first. No files or sources changed.");
                 return false;
             }
             var result = await AdoptPackage(source,manifest,existing,normalized);
@@ -375,7 +392,7 @@ internal sealed partial class Manager
         bool receiptMatches=matches&&await Task.Run(()=>IsManaged(existing,source));
         if (matches && receiptMatches || source.Adopted && !matches)
         {
-            if (notify) api.ShowMsg("Already managed",existing.Name + " " + existing.Version +
+            if (notify) Notify(NoticeKind.SourceChanges,"Already managed",existing.Name + " " + existing.Version +
                 (matches?" · selected release matches.":" · selected release does not match; current build not replaced.")+
                 " Use Replace explicitly to switch to an equal/older build.");
             return (true,false);
@@ -396,7 +413,7 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Installed files changed during verification. Try again.");
         var receipt = matches ? await Task.Run(()=>MakeReceipt(normalized,manifest)) : source.Receipt;
         Store.Put(source with { PluginId = manifest.ID, Name = existing.Name, Adopted = true, Receipt = receipt });
-        if (notify) api.ShowMsg("Plugin now managed",existing.Name + " " + existing.Version +
+        if (notify) Notify(NoticeKind.SourceChanges,"Plugin now managed",existing.Name + " " + existing.Version +
             (matches ? " · verified release files" : " · adopted; installed build unverified") + " · no restart needed.");
         return (true,matches);
     }
@@ -440,7 +457,7 @@ internal sealed partial class Manager
             stage=next;
             Volatile.Write(ref packageOperation,new(repo,next,detail,started,DateTimeOffset.UtcNow));
             api.LogInfo(nameof(Manager),repo+" · "+next+" · "+detail);
-            if(notify&&popup)api.ShowMsg(next,repo+(detail.Length==0?"":" · "+detail));
+            if(notify&&popup)Notify(NoticeKind.Progress,next,repo+(detail.Length==0?"":" · "+detail));
         }
         try
         {
@@ -625,7 +642,7 @@ internal sealed partial class Manager
         string message = $"{completed} prepared; {skipped} skipped (current, unbound, pending or ambiguous); {errors.Count} failed.";
         if (errors.Count > 0) message += " First error: " + errors[0];
         if (completed > 0) RestartNotice("Batch update finished", message);
-        else api.ShowMsg("Batch update finished", message);
+        else Notify(NoticeKind.BatchResult,"Batch update finished", message);
     }
 
     private void ValidateIdentity(Source source, Manifest manifest)
@@ -761,6 +778,38 @@ internal sealed partial class Manager
     {
         if (source.Pending != null) throw new InvalidOperationException("Resolve the pending operation with ghpm resume or ghpm cancel first.");
     }
+    // Call only after a successful verified transaction has durably removed its recovery journal.
+    private void ReleaseUnreferencedArchives(params string?[] candidates)
+    {
+        try
+        {
+            var referenced=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var source in Store.Snapshot())
+            {
+                if(source.Backup is { } backup)referenced.Add(backup.FileName);
+                if(source.Receipt is { } receipt)referenced.Add(receipt.FileName);
+                if(source.Pending is { } pending)
+                {
+                    referenced.Add(pending.FileName);
+                    if(pending.Prior?.Backup is { } prior)referenced.Add(prior.FileName);
+                }
+            }
+            var journals=NativeJournals();
+            if(journals.Any(j=>j.Error!=null))return;
+            foreach(var journal in journals.Select(j=>j.Operation).OfType<NativeOperation>())
+            {
+                referenced.Add(journal.Package.FileName);
+                if(journal.Original is { } backup)referenced.Add(backup.FileName);
+            }
+            foreach(string name in candidates.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if(!name.EndsWith(".zip",StringComparison.Ordinal)||!Guid.TryParseExact(name[..^4],"N",out _)||referenced.Contains(name))continue;
+                DeleteTemporary(Path.Combine(archiveRoot,name));
+            }
+        }
+        catch(Exception ex){api.LogWarn(nameof(Manager),"Cannot release old backup archives: "+ex.GetType().Name);}
+    }
+
     private void DeleteTemporary(string path)
     {
         if (path.Length == 0) return;
@@ -788,5 +837,5 @@ internal sealed partial class Manager
     }
 
     private void RestartNotice(string title, string message) =>
-        api.ShowMsgWithButton(title, "Restart Flow Launcher", () => { _ = Run(Restart); }, message);
+        NotifyButton(NoticeKind.RestartRequired,title,"Restart Flow Launcher",()=>{_ = Run(Restart);},message);
 }
