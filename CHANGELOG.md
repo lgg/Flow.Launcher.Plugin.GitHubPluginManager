@@ -3,7 +3,7 @@
 ## 1.6.1
 
 - Run post-restart recovery and label verification on workers, track startup work through shutdown, and wait asynchronously for the transaction gate.
-- Validate canonical recovery archives without recompressing them; retain full archive, payload and journal checks.
+- Validate canonical recovery archives without recompressing them; compare payload bytes in bounded reusable buffers, avoid redundant decompression for loaded targets, and cancel startup checks during shutdown.
 - Move installation and manager workspace mutations off the interface thread; dispatch only UI progress and description updates.
 - Keep source-store readers responsive during durable journal writes and add a gated startup responsiveness regression.
 

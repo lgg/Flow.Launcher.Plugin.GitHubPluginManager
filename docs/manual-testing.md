@@ -3,6 +3,7 @@
 Run on a disposable Flow Launcher profile first, then on a normal profile. Do not test arbitrary untrusted packages. The automated test suite runs against the core library, fake HTTP handler and simulated host; it does not simulate the live Flow UI or native installer.
 
 - Install the manager from its release ZIP in Flow Launcher 2.1.0+, restart, query ghpm and verify its icon/menu.
+- Install or update a large disposable plugin, restart Flow and immediately type queries, open settings and switch applications while package verification is active. The launcher must remain responsive; a recovery journal must not clear before the exact payload and cleanup checks succeed. Repeat with multiple pending packages and a changed file, then restart again with the original content restored.
 - Add a public fork with a packaged plugin.json, inspect the asset, approve and install, restart. Confirm the ID, version, action keyword and settings.
 - Bind a repository for an installed plugin. Verify same-version binding does not overwrite files; newer releases appear in updates.
 - Test the explicit replace flow against a disposable plugin with the same ID and numeric version. Restart, resume, restart. Ensure settings files remain and no duplicate plugin exists.

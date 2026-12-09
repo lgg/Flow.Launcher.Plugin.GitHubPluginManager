@@ -280,8 +280,7 @@ internal sealed partial class Manager
         {
             if (Volatile.Read(ref stopped) != 0) return;
             var sources = Store.Snapshot();
-            List<PluginMetadata> plugins = [];
-            await OnUi(() => plugins = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata)));
+            var plugins = UniqueMetadata(api.GetAllPlugins().Select(p => p.Metadata));
             var duplicates = plugins.Where(p => Packages.ValidId(p.ID)).GroupBy(p => p.ID,StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var checks = new List<(PluginMetadata Metadata, Source Source)>();
@@ -304,7 +303,8 @@ internal sealed partial class Manager
                 string directory=metadata.PluginDirectory;
                 string canonical=Path.TrimEndingDirectorySeparator(directory);
                 if(dirty!=null&&!dirty.Contains(canonical))continue;
-                await Task.Run(()=>VerifyManaged(metadata,source,allowDisplayCache:true));
+                if (Volatile.Read(ref stopped)!=0) return;
+                VerifyManaged(metadata,source,allowDisplayCache:true);
             }
             await OnUi(() =>
             {

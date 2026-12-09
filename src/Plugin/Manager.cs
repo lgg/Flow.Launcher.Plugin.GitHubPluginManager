@@ -657,9 +657,9 @@ internal sealed partial class Manager
         if (!Directory.Exists(archiveRoot) || (File.GetAttributes(archiveRoot) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Archive directory is unavailable or redirected.");
     }
-    private Task<string> VerifiedArchiveAsync(string name,string hash)=>Task.Run(()=>VerifiedArchive(name,hash));
+    private Task<string> VerifiedArchiveAsync(string name,string hash,CancellationToken token=default)=>Task.Run(()=>VerifiedArchive(name,hash,token),token);
 
-    private string VerifiedArchive(string name, string hash)
+    private string VerifiedArchive(string name, string hash,CancellationToken token=default)
     {
         EnsureArchiveRoot();
         if (!name.EndsWith(".zip", StringComparison.Ordinal) ||
@@ -668,7 +668,7 @@ internal sealed partial class Manager
             throw new InvalidDataException("Invalid saved archive name.");
         string path = Path.Combine(archiveRoot, name);
         if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
-            !string.Equals(Packages.Hash(path), hash, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(Packages.Hash(path,token), hash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Saved archive is missing or its SHA-256 has changed.");
         return path;
     }

@@ -33,7 +33,7 @@ public partial class ProfilesPanel : UserControl
             if(ReferenceEquals(e.Source,Views)&&Views.SelectedIndex==1&&!exportScanned&&active==null)
                 Run(ReadExport);
         };
-        try { RefreshSaved(); } catch(Exception ex) { Status.Text=ex.Message; }
+        Loaded+=async (_,_)=>{try { await RefreshSaved(); } catch(Exception ex) { Status.Text=ex.Message; }};
         Unloaded+=(_,_)=>active?.Cancel();
     }
     internal void OpenView(string view)
@@ -90,9 +90,11 @@ public partial class ProfilesPanel : UserControl
         ApplyButton.IsEnabled=steps.Any(s=>s.Allowed);
         if(loadedLocation!=null)
         {
-            await manager.RunChecked(()=>{manager.RememberProfileComparison(loadedLocation,loaded.Revision,
-                steps.All(s=>s.Action is "Skip" or "Keep"));return Task.CompletedTask;});
-            RefreshSaved();
+            var location=loadedLocation;
+            var revision=loaded.Revision;
+            await Task.Run(()=>manager.RunChecked(()=>{manager.RememberProfileComparison(location,revision,
+                steps.All(s=>s.Action is "Skip" or "Keep"));return Task.CompletedTask;}),token);
+            await RefreshSaved();
         }
         Status.Text="Comparison complete. No installed files changed.";
     }
@@ -100,9 +102,9 @@ public partial class ProfilesPanel : UserControl
     private async Task Resume(CancellationToken token)
     {
         loaded=await manager.ResumeProfile(token);
-        loadedLocation=manager.ResumeLocation();
+        loadedLocation=await Task.Run(manager.ResumeLocation,token);
         await Compare(token);
-        var selected=manager.ResumeSelection().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selected=(await Task.Run(manager.ResumeSelection,token)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach(var row in plan)row.Selected=row.Step.Allowed&&selected.Contains(row.Step.Plugin.Key);
         PlanRows.Items.Refresh();
     }
@@ -180,22 +182,23 @@ public partial class ProfilesPanel : UserControl
         if(details.Length==0)throw new InvalidOperationException("Select installed preference rows. Install and restart first if needed.");
         if(api.ShowMsgBox("Restore selected settings after Flow Launcher exits? Backups will be kept. Imported command shortcuts and local paths require review.\n\n"+string.Join("\n",details),
             "Offline settings restore",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-        await manager.RunChecked(async()=>{var request=await manager.StageOfflineRestore(loaded,selected,token);manager.LaunchOfflineRestore(request);});
+        var bundle=loaded;
+        await Task.Run(()=>manager.RunChecked(async()=>{var request=await manager.StageOfflineRestore(bundle,selected,token);manager.LaunchOfflineRestore(request);}),token);
         Status.Text="Restore prepared. Exit Flow Launcher completely, then wait for the helper to report completion.";
     });
     private void ResumeOffline_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
-        var request=manager.LastOfflineRestore()??throw new InvalidOperationException("No staged offline restore.");
+        var request=await Task.Run(manager.LastOfflineRestore)??throw new InvalidOperationException("No staged offline restore.");
         if(api.ShowMsgBox("Resume the last staged offline restore? Exit Flow Launcher completely when instructed.",
             "Resume offline restore",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
-            await manager.RunChecked(()=>{manager.LaunchOfflineRestore(request);return Task.CompletedTask;});
+            await Task.Run(()=>manager.RunChecked(()=>{manager.LaunchOfflineRestore(request);return Task.CompletedTask;}));
     });
     private void RollbackOffline_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
-        var request=manager.LastOfflineRestore()??throw new InvalidOperationException("No staged offline restore.");
+        var request=await Task.Run(manager.LastOfflineRestore)??throw new InvalidOperationException("No staged offline restore.");
         if(api.ShowMsgBox("Restore the original backed-up settings? Any newer changes cause rollback to stop rather than overwrite them. Exit Flow Launcher when instructed.",
             "Rollback offline restore",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes)
-            await manager.RunChecked(()=>{manager.LaunchOfflineRestore(request,true);return Task.CompletedTask;});
+            await Task.Run(()=>manager.RunChecked(()=>{manager.LaunchOfflineRestore(request,true);return Task.CompletedTask;}));
     });
     private void Restart_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
@@ -407,19 +410,20 @@ public partial class ProfilesPanel : UserControl
         layout.Children.Add(report);viewer.Content=layout;
         return viewer.ShowDialog()==true;
     }
-    private void RefreshSaved()=>SavedRows.ItemsSource=manager.SavedProfiles();
+    private async Task RefreshSaved()=>SavedRows.ItemsSource=await Task.Run(manager.SavedProfiles);
     private void Saved_Changed(object sender,SelectionChangedEventArgs e)
     {
         if(SavedRows.SelectedItem is SavedProfile item){SavedName.Text=item.Name;SavedLocation.Text=item.Location;}
     }
     private void SaveReference_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
-        await manager.RunChecked(()=>{manager.SaveProfileReference(SavedName.Text,SavedLocation.Text);return Task.CompletedTask;});RefreshSaved();
+        string name=SavedName.Text,location=SavedLocation.Text;
+        await Task.Run(()=>manager.RunChecked(()=>{manager.SaveProfileReference(name,location);return Task.CompletedTask;}));await RefreshSaved();
     });
     private void RemoveReference_Click(object sender,RoutedEventArgs e)=>Run(async _=>
     {
         if(SavedRows.SelectedItem is SavedProfile item)
-        {await manager.RunChecked(()=>{manager.RemoveProfileReference(item.Name);return Task.CompletedTask;});RefreshSaved();}
+        {await Task.Run(()=>manager.RunChecked(()=>{manager.RemoveProfileReference(item.Name);return Task.CompletedTask;}));await RefreshSaved();}
     });
     private void LoadReference_Click(object sender,RoutedEventArgs e)
     {
