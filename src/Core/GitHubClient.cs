@@ -76,7 +76,7 @@ public sealed class GitHubClient : IDisposable
     {
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(60) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/1.6.0");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Flow-GitHubPluginManager/"+typeof(GitHubClient).Assembly.GetName().Version!.ToString(3));
     }
 
     public async Task<Selection?> LatestAsync(Source source, string architecture, bool refresh, CancellationToken token)
@@ -241,8 +241,11 @@ public sealed class GitHubClient : IDisposable
         foreach (var key in repositoryCache.Keys.Where(k => k.Repo == repo)) repositoryCache.TryRemove(key, out _);
     }
 
-    public async Task DownloadAsync(string repo, Asset asset, string destination, CancellationToken token)
+    public async Task DownloadAsync(string repo, Asset asset, string destination, CancellationToken token,
+        Action<long>? transferred=null,Action? verifying=null,bool publicDownload=false,TimeSpan? idleTimeout=null)
     {
+        TimeSpan idle=idleTimeout??TimeSpan.FromSeconds(30);
+        if(idle<=TimeSpan.Zero)throw new ArgumentOutOfRangeException(nameof(idleTimeout));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
         token = timeout.Token;
@@ -252,29 +255,32 @@ public sealed class GitHubClient : IDisposable
             throw new InvalidDataException("Asset URL does not belong to the tracked GitHub repository.");
         if (asset.Size <= 0 || asset.Size > Releases.MaxArchiveBytes) throw new InvalidDataException("Invalid ZIP size.");
         var auth = Volatile.Read(ref credentials);
-        if (auth.Token != null && asset.Id <= 0)
+        if (!publicDownload && auth.Token != null && asset.Id <= 0)
             throw new InvalidDataException("Authenticated downloads require a GitHub release asset ID. Refresh releases.");
-        var requestUri = auth.Token == null ? url :
+        var requestUri = publicDownload || auth.Token == null ? url :
             new Uri($"https://api.github.com/repos/{Repositories.Parse(repo)}/releases/assets/{asset.Id}");
-        using var response = await GetAsync(requestUri, true, auth.Token, token);
+        using var response = await GetAsync(requestUri, true, publicDownload?null:auth.Token, token);
         if (response.Content.Headers.ContentLength is long length && length != asset.Size)
             throw new InvalidDataException("Download length differs from GitHub metadata.");
         await using var source = await response.Content.ReadAsStreamAsync(token);
         bool created = false;
         try
         {
-            await using (var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,65536,
+                FileOptions.Asynchronous|FileOptions.SequentialScan))
             {
                 created = true;
-                await CopyBoundedAsync(source, target, asset.Size, token);
+                transferred?.Invoke(0);
+                await CopyBoundedAsync(source, target, asset.Size, token,transferred,idle);
             }
             if (new FileInfo(destination).Length != asset.Size) throw new InvalidDataException("Downloaded size differs from GitHub metadata.");
             if (Volatile.Read(ref credentials) != auth) throw new InvalidOperationException("GitHub authorization changed. Select the release again.");
+            verifying?.Invoke();
             if (!string.IsNullOrWhiteSpace(asset.Digest))
             {
                 var parts = asset.Digest.Split(':', 2);
                 if (parts.Length != 2 || !parts[0].Equals("sha256", StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(Packages.Hash(destination), parts[1], StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(await Task.Run(()=>Packages.Hash(destination,token),token), parts[1], StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("GitHub asset digest verification failed.");
             }
         }
@@ -331,16 +337,30 @@ public sealed class GitHubClient : IDisposable
         throw new HttpRequestException("Too many GitHub redirects.");
     }
 
-    private static async Task CopyBoundedAsync(Stream input, Stream output, long max, CancellationToken token)
+    private static async Task CopyBoundedAsync(Stream input, Stream output, long max, CancellationToken token,
+        Action<long>? transferred=null,TimeSpan? idleTimeout=null)
     {
-        byte[] buffer = new byte[81920];
+        byte[] buffer = new byte[65536];
         long total = 0;
-        int n;
-        while ((n = await input.ReadAsync(buffer, token)) > 0)
+        using var idle=idleTimeout.HasValue?CancellationTokenSource.CreateLinkedTokenSource(token):null;
+        while (true)
         {
+            int n;
+            try
+            {
+                idle?.CancelAfter(idleTimeout!.Value);
+                n=await input.ReadAsync(buffer.AsMemory(),idle?.Token??token);
+            }
+            catch(OperationCanceledException ex) when(idle?.IsCancellationRequested==true&&!token.IsCancellationRequested)
+            {
+                throw new TimeoutException($"GitHub download made no progress for {idleTimeout!.Value.TotalSeconds:0.#} seconds ({total} / {max} bytes). Check the connection or proxy.",ex);
+            }
+            finally { idle?.CancelAfter(Timeout.InfiniteTimeSpan); }
+            if(n==0)break;
             total += n;
             if (total > max) throw new InvalidDataException("Download exceeds permitted size.");
             await output.WriteAsync(buffer.AsMemory(0, n), token);
+            transferred?.Invoke(total);
         }
     }
 

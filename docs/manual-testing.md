@@ -41,7 +41,7 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 
 - Type `ghpm install owner/repo` for an untracked public source. Expect an immediate Track and check action, not an empty or indefinitely loading result. Select it and verify tracking without installation.
 - Enter `ghpm source owner/repo`, choose Check GitHub releases and leave the launcher open. The checking row must automatically become the release results (or an error/retry row) without retyping the command. Repeat for install/update and an untracked source. While a check is running, switch to another query; the completed result must not replace the new query. Returning through the notification or re-entering the original command should display the cached result.
-- Select a package and verify the download/validation notification, confirmation where required, and restart prompt after a successful install or update.
+- Select a large package and check `ghpm status` during downloading, verification, backup and native installation. Disconnect the network during transfer; verify a no-progress timeout and cleanup of the partial archive. Reconnect and retry. Confirm successful install/restart and that the manager can self-update with or without a saved token.
 - Repeat for an existing tracked source and `ghpm update`. Disconnect GitHub or simulate a timeout: an actionable failure and retry action must appear; reconnect and retry. Multiple selections of an in-flight check must not start duplicate requests.
 
 ## Audit regression checklist

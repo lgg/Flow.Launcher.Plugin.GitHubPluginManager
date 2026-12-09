@@ -102,7 +102,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             Volatile.Write(ref activeReview,null);
             if (tail.Length > 0 && command is not ("list" or "installed" or "forks" or "untracked" or "asset" or "prerelease" or "version"))
                 return [Info("Unexpected arguments", "Type ghpm help to see the command syntax.")];
-            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui"))
+            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui" or "status"))
                 return [Info("Unexpected arguments", "This command does not accept a repository.")];
             switch (command)
             {
@@ -138,6 +138,10 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     return [Run("Track " + repo, "Trust this source for future explicit installs and updates. No code is installed now.", () => manager.Add(repo))];
                 case "list":
                     return await ListSources(keyword,string.Join(" ",words.Skip(1)),token);
+                case "status":
+                    var operation=manager.CurrentPackageOperation;
+                    if(operation==null)return [Info("No package operation in this session","Use ghpm self or ghpm install to begin.")];
+                    return [Info(operation.Stage,operation.Repo+" · "+operation.Detail+" · started "+operation.Started.ToLocalTime().ToString("HH:mm:ss")+" · last update "+operation.Updated.ToLocalTime().ToString("HH:mm:ss"))];
                 case "self":
                     if (arg.Length != 0) return [Info("Unexpected arguments", "Use ghpm self.")];
                     return [Run("Check and update GitHub Plugin Manager", "Installed " + manager.CurrentVersion + " · official GitHub source", manager.UpdateSelf)];
@@ -265,6 +269,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             ("bind ", "Bind existing plugin", "Verify a release ID and link an installed plugin without installing or updating."),
             ("adopt ", "Take installed plugin under management", "Adopt or verify the current build without installing, updating or restarting."),
             ("self", "Update GitHub Plugin Manager", "Check and install a newer version of this manager."),
+            ("status", "Package operation status", "Show the current or most recent download, verification or installation stage."),
             ("updates", "Available updates", "Check releases using the five-minute cache."),
             ("check", "Refresh releases", "Force a fresh check for every tracked source."),
             ("update all", "Update all", "Prepare unambiguous newer packages, then restart once."),
@@ -506,7 +511,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             IcoPath = Icon, Score = rebuild ? 200 : 5,
             Action = actionContext => { _ = Task.Run(()=>StartReview(keyword,key,rebuild?CachedSourceWork(key,work):work)); return false; }
         };
-        if (rebuild) return [refresh];
+        if (task == null || presentationChanged) return [refresh];
         if (task.IsCompletedSuccessfully) return [..task.Result,refresh];
         return [Info("GitHub check failed",ReviewError(task.Exception?.GetBaseException())),refresh];
     }

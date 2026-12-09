@@ -57,13 +57,16 @@ public static class Packages
     // Validate without extracting executable content; emit a canonical ZIP with the manifest at its root.
     public static Manifest Normalize(string input, string output) => Inspect(input,output,true,default);
 
+    // Keep an already canonical package byte-for-byte; wrapper archives still require normalization.
+    public static Manifest Prepare(string input,string output,CancellationToken token=default) => Inspect(input,output,true,token,reuseCanonical:true);
+
     // Recovery archives are already canonical. Validate every entry without creating another ZIP.
     public static Manifest ValidateCanonical(string input,CancellationToken token=default) => Inspect(input,null,true,token);
 
     // Layout-only inspection is paired with strict byte comparison of the loaded directory.
     public static Manifest InspectCanonicalLayout(string input,CancellationToken token=default) => Inspect(input,null,false,token);
 
-    private static Manifest Inspect(string input, string? output,bool verifyPayload,CancellationToken token)
+    private static Manifest Inspect(string input, string? output,bool verifyPayload,CancellationToken token,bool reuseCanonical=false)
     {
         token.ThrowIfCancellationRequested();
         if (new FileInfo(input).Length > Releases.MaxArchiveBytes) throw new InvalidDataException("ZIP too large.");
@@ -136,9 +139,10 @@ public static class Packages
         if (!string.IsNullOrWhiteSpace(manifest.IcoPath) &&
             !entries.ContainsKey(prefix + SafePath(manifest.IcoPath.Replace('\\','/'))))
             throw new InvalidDataException("Plugin icon declared in manifest is missing.");
-        if (output == null)
+        bool canonical=prefix.Length==0&&manifestPath=="plugin.json";
+        if (output == null || reuseCanonical&&canonical)
         {
-            if (prefix.Length != 0 || manifestPath != "plugin.json")
+            if (!canonical)
                 throw new InvalidDataException("Saved archive is not canonical.");
             if (verifyPayload)
             {
@@ -148,6 +152,12 @@ public static class Packages
                     using var source = item.Open();
                     CopyExact(source,Stream.Null,item.Length,token);
                 }
+            }
+            if(output!=null)
+            {
+                using var compressed=File.OpenRead(input);
+                using var copy=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                CopyExact(compressed,copy,compressed.Length,token);
             }
             return manifest;
         }
@@ -162,7 +172,7 @@ public static class Packages
                 var e = target.CreateEntry(path, CompressionLevel.Optimal);
                 using var source = item.Value.Open();
                 using var dest = e.Open();
-                CopyExact(source, dest, item.Value.Length);
+                CopyExact(source, dest, item.Value.Length,token);
             }
         }
         if (new FileInfo(output).Length > Releases.MaxArchiveBytes) throw new InvalidDataException("Normalized ZIP exceeds limit.");
@@ -377,8 +387,9 @@ public static class Packages
             entries.OrderBy(x=>x.Path,StringComparer.OrdinalIgnoreCase)))):null;
     }
 
-    public static void BackupDirectory(string directory, string output,bool omitDiagnosticLogs=false,string? referenceArchive=null)
+    public static void BackupDirectory(string directory, string output,bool omitDiagnosticLogs=false,string? referenceArchive=null,CancellationToken token=default)
     {
+        token.ThrowIfCancellationRequested();
         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
         if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Backup contains a directory link.");
         long total = 0,diagnosticBytes=0;
@@ -407,6 +418,7 @@ public static class Packages
                 throw new InvalidDataException("Backup contains a directory link.");
             foreach (var file in Directory.EnumerateFiles(current))
             {
+                token.ThrowIfCancellationRequested();
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("Backup contains a file link.");
                 if(++count>EntryLimit)throw new InvalidDataException("Backup exceeds entry limit.");
@@ -420,10 +432,11 @@ public static class Packages
                 if (total > ExpandedLimit) throw new InvalidDataException("Backup exceeds limits.");
                 using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var target = zip.CreateEntry(relative, CompressionLevel.Optimal).Open();
-                CopyExact(input, target, info.Length);
+                CopyExact(input, target, info.Length,token);
             }
             foreach (var dir in Directory.EnumerateDirectories(current))
             {
+                token.ThrowIfCancellationRequested();
                 if (++count > EntryLimit) throw new InvalidDataException("Backup exceeds entry limit.");
                 zip.CreateEntry(SafePath(Path.GetRelativePath(directory, dir).Replace('\\','/')) + "/");
                 Walk(dir);
