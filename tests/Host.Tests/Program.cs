@@ -897,6 +897,47 @@ try
             await manager.Run(()=>manager.Configure(reviewRepo,releaseTag:null,changeTag:true),refreshLabels:false).WaitAsync(TimeSpan.FromSeconds(3));
             await manager.TrackForReview("owner/independent-tracking").WaitAsync(TimeSpan.FromSeconds(3));
             Check(manager.Store.Find("owner/independent-tracking")!=null,"tracking new repository does not wait for label verification");
+            using(var catalogGate=new ManualResetEventSlim(false))
+            using(var cancelled=new CancellationTokenSource())
+            {
+                flow.CatalogReadGate=catalogGate;
+                flow.CatalogReadEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
+                int initialCatalogReads=flow.CatalogReads,initialPluginReads=flow.PluginReads;
+                // The old query and the newer filters must share the same in-flight metadata read.
+                var oldQuery=launcher.QueryAsync(LauncherQuery("list"),cancelled.Token);
+                try
+                {
+                    await flow.CatalogReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    var installedQuery=launcher.QueryAsync(LauncherQuery("installed"),default);
+                    var filteredQuery=launcher.QueryAsync(LauncherQuery("list "+boundSource.Repo),default);
+                    cancelled.Cancel();
+                    Check((await oldQuery.WaitAsync(TimeSpan.FromSeconds(3))).Count==0,
+                        "obsolete inventory query cancels independently of the shared scan");
+                    Check(flow.CatalogReads==initialCatalogReads+1,"overlapping inventory queries reuse one catalog read");
+                    catalogGate.Set();
+                    var installedRows=await installedQuery.WaitAsync(TimeSpan.FromSeconds(5));
+                    var filteredRows=await filteredQuery.WaitAsync(TimeSpan.FromSeconds(5));
+                    Check(installedRows.Any(x=>x.Title==boundMetadata.Name)&&filteredRows.Any(x=>x.SubTitle.Contains(boundSource.Repo)),
+                        "independent filters use the shared inventory without waiting for label verification");
+                    Check(flow.PluginReads==initialPluginReads+1&&flow.CatalogReads==initialCatalogReads+1,
+                        "one metadata pass serves concurrent installed and source lists");
+                }
+                finally
+                {
+                    catalogGate.Set();
+                    flow.CatalogReadGate=null;
+                    flow.CatalogReadEntered=null;
+                }
+            }
+            // Browsing must not open the saved ZIP even when the file is temporarily locked.
+            using(var locked=new FileStream(Path.Combine(manager.Archives,boundSource.Receipt!.FileName),FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                var browsed=await manager.BrowseInventoryAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                Check(browsed.Single(x=>x.Id==githubId).Status=="Managed","metadata browsing retains the last verified status without reopening its ZIP");
+                var listed=await launcher.QueryAsync(LauncherQuery("list "+boundSource.Repo),default).WaitAsync(TimeSpan.FromSeconds(5));
+                Check(listed.Any(x=>x.Title.Contains("Installed · Managed")),"source list does not rehash locked release archives");
+            }
+            Check(manager.IsManaged(boundMetadata,boundSource),"strict verification remains available after metadata browsing");
         }
         finally { labelSemaphore.Release(); }
     }
@@ -918,6 +959,8 @@ public class FakeFlow : DispatchProxy
     public List<UserPlugin> Catalog { get; } = [];
     public int CatalogReads;
     public int PluginReads;
+    public ManualResetEventSlim? CatalogReadGate;
+    public TaskCompletionSource<bool>? CatalogReadEntered;
     public Dictionary<string,byte[]> StoreDownloads {get;}=new(StringComparer.Ordinal);
     public List<PluginMetadata> AdditionalLoaded { get; } = [];
     public Dictionary<string,PluginMetadata> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -952,7 +995,12 @@ public class FakeFlow : DispatchProxy
         switch (method!.Name)
         {
             case "GetDataDirectory": return Profile;
-            case "GetPluginManifest": Interlocked.Increment(ref CatalogReads);return Catalog.ToArray();
+            case "GetPluginManifest":
+                Interlocked.Increment(ref CatalogReads);
+                CatalogReadEntered?.TrySetResult(true);
+                if(CatalogReadGate is { } catalogGate&&!catalogGate.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Test catalog gate was not released.");
+                return Catalog.ToArray();
             case "UpdatePluginManifestAsync": return Task.FromResult(true);
             case "HttpGetStreamAsync": return Task.FromResult<Stream>(new MemoryStream(StoreDownloads[(string)args[0]!]));
             case "AddActionKeyword":

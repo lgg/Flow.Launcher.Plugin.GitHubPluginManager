@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0
+
+- Open the Plugins workspace with one lightweight local inventory pass; defer GitHub repository discovery until requested.
+- Share concurrent metadata-only inventory reads across launcher browsing, filters and the graphical manager. Cancel obsolete readers independently without repeating package hashing.
+- Use last known verification labels for browsing and release overviews; retain selected-package and operation verification.
+- Avoid full label refreshes when changing release policy in the graphical manager.
+- Run saved archive verification, backup digests and receipt/journal hashing on worker threads rather than the interface thread.
+- Add concurrency, cancellation and locked-archive browsing regressions.
+
 ## 1.5.9
 
 - Separate computed verification presentation from release-review input identity so discovering a changed package does not invalidate its own review.

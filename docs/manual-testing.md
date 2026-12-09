@@ -82,3 +82,9 @@ Run on a disposable Flow Launcher profile first, then on a normal profile. Do no
 - Append ordinary diagnostics during an interrupted GitHub or native update. Resume must accept changed permitted runtime logs while still checking all backed-up files. Verify a known packaged log and a binary file disguised as a log remain in the backup.
 - Place an invalid native journal beside a valid one; each of the three native recovery commands must list both the valid action and the non-destructive diagnostic. Direct recovery of the corrupt entry must fail closed.
 - On a real Flow installation, test large installed plugins (including Liquid Glass Pro) and sustained logging. If the UI hangs, collect Flow's diagnostic log and a process dump; the host-contract tests do not reproduce the real WPF/Windows rendering environment.
+
+## Lightweight browsing and recovery responsiveness (1.6.0)
+
+- Open the manager with a slow label refresh or a temporarily unavailable GitHub connection. Confirm the local list appears without waiting for either, and that GitHub repository discovery runs only after clicking Scan GitHub sources.
+- Rapidly type and cancel list/installed queries while a local inventory read is pending. Confirm the active filters share that read, cancelled rows do not appear, and a locked saved ZIP does not block browsing. Explicit source verification and package operations must still validate the selected package.
+- Resume, recover, cancel or roll back a large saved package. Confirm SHA-256 work does not occupy the interface thread; corrupted archives must still be rejected. Check that the release policy controls in the Plugins workspace do not initiate an unrelated package refresh.
