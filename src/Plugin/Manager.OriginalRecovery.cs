@@ -22,7 +22,7 @@ internal sealed partial class Manager
     private async Task<bool> RestoreOriginalPackage(string id,Manifest target,Backup backup,string originalDirectory,
         PluginMetadata? installed,Func<Manifest,string,UserPlugin> package)
     {
-        string archive=VerifiedArchive(backup.FileName,backup.Sha256);
+        string archive=await VerifiedArchiveAsync(backup.FileName,backup.Sha256);
         var original=await ReadRecoveryManifest(archive,id,backup.Version);
         string old=Path.Combine(pluginRoot,originalDirectory);
         if(Modified(id)||PathPresent(Destination(target)))
@@ -53,7 +53,7 @@ internal sealed partial class Manager
         var pending=source.Pending!;
         var backup=source.Backup??throw new InvalidOperationException("Missing original backup.");
         if(!pending.RestoreOriginal)throw new InvalidOperationException("Original recovery was not selected.");
-        var target=await ReadRecoveryManifest(VerifiedArchive(pending.FileName,pending.Sha256),pending.PluginId,pending.Version);
+        var target=await ReadRecoveryManifest(await VerifiedArchiveAsync(pending.FileName,pending.Sha256),pending.PluginId,pending.Version);
         if(await RestoreOriginalPackage(pending.PluginId,target,backup,pending.Prior!.OriginalDirectory,installed,
             (manifest,path)=>ToUserPlugin(manifest,source.Repo,path)))
         {
