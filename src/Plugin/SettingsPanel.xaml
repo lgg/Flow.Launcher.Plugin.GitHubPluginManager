@@ -35,6 +35,24 @@
         <TextBlock Text="Labels update in memory only. Reopen Flow Launcher settings if the existing cards do not refresh." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,8"/>
         <CheckBox x:Name="Watch" Content="Notify me about new releases" Checked="Watch_Changed" Unchecked="Watch_Changed" Margin="0,0,0,8"/>
         <TextBlock Text="Checks run periodically while Flow Launcher is running. Installation always requires an explicit action." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,12"/>
+        <Separator Margin="0,4,0,16"/>
+        <TextBlock Text="Download timeouts" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+        <TextBlock Text="GitHub release packages, including self-updates. Changes apply to the next download." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,10"/>
+        <Grid x:Name="DownloadFields" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock Text="No incoming data (minutes)" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,6"/>
+            <TextBox x:Name="IdleMinutes" Grid.Column="1" MaxLength="3" Padding="6,4" MinHeight="30" Margin="0,0,0,6" Background="{DynamicResource Color02B}" Foreground="{DynamicResource Color05B}" BorderBrush="{DynamicResource Color14B}" AutomationProperties.Name="No-progress timeout in minutes"/>
+            <TextBlock Grid.Row="1" Text="Total download time (minutes)" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,6"/>
+            <TextBox x:Name="TotalMinutes" Grid.Row="1" Grid.Column="1" MaxLength="3" Padding="6,4" MinHeight="30" Margin="0,0,0,6" Background="{DynamicResource Color02B}" Foreground="{DynamicResource Color05B}" BorderBrush="{DynamicResource Color14B}" AutomationProperties.Name="Total download timeout in minutes"/>
+        </Grid>
+        <TextBlock Text="The no-data timer resets on every received chunk; the total limit never resets. ZIP verification and installation have separate time budgets. Enter 1–120 whole minutes." TextWrapping="Wrap" Foreground="{DynamicResource Color04B}" Margin="0,0,0,8"/>
+        <WrapPanel x:Name="DownloadButtons">
+            <Button Content="Save timeouts" Click="SaveDownloads_Click" Margin="0,0,8,6" Padding="12,5"/>
+            <Button Content="Restore defaults (5 / 10)" Click="ResetDownloads_Click" Margin="0,0,8,6" Padding="12,5"/>
+        </WrapPanel>
+        <TextBlock x:Name="DownloadStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <Separator Margin="0,4,0,16"/>
         <TextBlock x:Name="VersionText" Margin="0,0,0,8"/>
         <WrapPanel>
             <Button x:Name="UpdateButton" Content="Check and update manager" Click="Update_Click" Margin="0,0,8,6" Padding="12,5"/>

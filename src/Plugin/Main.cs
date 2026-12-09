@@ -141,7 +141,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 case "status":
                     var operation=manager.CurrentPackageOperation;
                     if(operation==null)return [Info("No package operation in this session","Use ghpm self or ghpm install to begin.")];
-                    return [Info(operation.Stage,operation.Repo+" · "+operation.Detail+" · started "+operation.Started.ToLocalTime().ToString("HH:mm:ss")+" · last update "+operation.Updated.ToLocalTime().ToString("HH:mm:ss"))];
+                    return [Info(operation.Stage,operation.Repo+" · "+operation.Describe(DateTimeOffset.UtcNow)+" · started "+operation.Started.ToLocalTime().ToString("HH:mm:ss")+" · last update "+operation.Updated.ToLocalTime().ToString("HH:mm:ss"))];
                 case "self":
                     if (arg.Length != 0) return [Info("Unexpected arguments", "Use ghpm self.")];
                     return [Run("Check and update GitHub Plugin Manager", "Installed " + manager.CurrentVersion + " · official GitHub source", manager.UpdateSelf)];

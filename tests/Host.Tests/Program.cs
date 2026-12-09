@@ -440,8 +440,16 @@ try
     Check(api.InstallPlugin(new UserPlugin { ID = Manager.SelfId, Name = "GitHub Plugin Manager", Version = "1.0.0" },selfZip),"fixture self install");
     flow.Restart();
     var selfNew = Publish(Manager.SelfRepo,"1.2.0",Manager.SelfId,"GitHub Plugin Manager");
+    manager.Store.SetDownloadPolicy(new(2,15));
+    var transferTime=DateTimeOffset.UtcNow;
+    var activeTransfer=new Manager.PackageOperation(Manager.SelfRepo,"Downloading plugin package","test",transferTime,transferTime,new(1,100,manager.Store.Downloads));
+    Check(activeTransfer.Describe(transferTime).Contains("Receiving data")&&
+        activeTransfer.Describe(transferTime.AddSeconds(5)).Contains("No data 00:00:05 / 00:02:00")&&
+        activeTransfer.Describe(transferTime.AddSeconds(5)).Contains("00:15:00"),
+        "status distinguishes active transfer and idle time using configured limits");
     flow.PackageNotifications.Clear();
     await manager.UpdateSelf();
+    Check(manager.Store.Downloads==new DownloadPolicy(2,15),"self-update keeps local download settings");
     Check(flow.PackageNotifications.Contains("Downloading plugin package")&&
         flow.PackageNotifications.Contains("Verifying downloaded package")&&
         flow.PackageNotifications.Contains("Validating plugin ZIP")&&
