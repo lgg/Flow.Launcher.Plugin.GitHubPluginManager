@@ -126,6 +126,7 @@ public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLa
 public sealed class StateStore
 {
     private readonly object gate = new();
+    private readonly object writeGate = new();
     private readonly string file;
     private State state;
     private long revision;
@@ -192,16 +193,16 @@ public sealed class StateStore
     {
         lock (gate) return state.Sources.ToArray();
     }
-    public Source? Find(string repo) => Snapshot().FirstOrDefault(s => s.Repo == repo);
+    public Source? Find(string repo) { lock(gate) return state.Sources.FirstOrDefault(s => s.Repo == repo); }
     public bool Watch { get { lock (gate) return state.Watch; } }
     public bool ShowLabels { get { lock (gate) return state.ShowLabels; } }
     public PortableAssets.ManagerPreferences PortablePreferences()
     { lock(gate) return new(state.Watch,state.ShowLabels); }
     public void SetPortablePreferences(PortableAssets.ManagerPreferences preferences)
-    { lock(gate) Save(state with { Watch=preferences.Watch,ShowLabels=preferences.ShowLabels }); }
+    { lock(writeGate) Save(state with { Watch=preferences.Watch,ShowLabels=preferences.ShowLabels }); }
     public bool TrySetPortablePreferences(PortableAssets.ManagerPreferences preferences,string expectedHash)
     {
-        lock(gate)
+        lock(writeGate)
         {
             var current=PortableAssets.SerializePreferences(new(state.Watch,state.ShowLabels));
             if(!Profiles.Hash(current).Equals(expectedHash,StringComparison.OrdinalIgnoreCase))return false;
@@ -209,11 +210,11 @@ public sealed class StateStore
             return true;
         }
     }
-    public void SetLabels(bool enabled) { lock (gate) Save(state with { ShowLabels = enabled }); }
-    public void SetWatch(bool enabled) { lock (gate) Save(state with { Watch = enabled }); }
+    public void SetLabels(bool enabled) { lock(writeGate) Save(state with { ShowLabels = enabled }); }
+    public void SetWatch(bool enabled) { lock(writeGate) Save(state with { Watch = enabled }); }
     public void Put(Source source)
     {
-        lock (gate)
+        lock(writeGate)
         {
             if (!ValidSource(source)) throw new InvalidDataException("Invalid source or saved archive reference.");
             if (source.PluginId != null && state.Sources.Any(s => s.Repo != source.Repo &&
@@ -224,7 +225,7 @@ public sealed class StateStore
     }
     public void Remove(string repo)
     {
-        lock (gate) Save(state with { Sources = state.Sources.Where(s => s.Repo != repo).ToList() });
+        lock(writeGate) Save(state with { Sources = state.Sources.Where(s => s.Repo != repo).ToList() });
     }
     private void Save(State next)
     {
@@ -237,21 +238,25 @@ public sealed class StateStore
                 stream.Flush(true);
             }
             File.Move(temp, file, true);
-            if (!state.Sources.SequenceEqual(next.Sources))
+            // Publish only after durable persistence; readers never wait for disk I/O.
+            lock(gate)
             {
-                sourceRevision++;
-                var previous=state.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
-                var following=next.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
-                foreach(var repo in previous.Keys.Union(following.Keys,StringComparer.OrdinalIgnoreCase))
-                    if(previous.GetValueOrDefault(repo)!=following.GetValueOrDefault(repo))
-                        repositoryRevisions[repo]=sourceRevision;
-                var oldBindings=state.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
-                var newBindings=next.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
-                foreach(var id in oldBindings.Keys.Union(newBindings.Keys,StringComparer.OrdinalIgnoreCase))
-                    if(oldBindings.GetValueOrDefault(id)!=newBindings.GetValueOrDefault(id))bindingRevisions[id]=sourceRevision;
+                if (!state.Sources.SequenceEqual(next.Sources))
+                {
+                    sourceRevision++;
+                    var previous=state.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                    var following=next.Sources.ToDictionary(s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                    foreach(var repo in previous.Keys.Union(following.Keys,StringComparer.OrdinalIgnoreCase))
+                        if(previous.GetValueOrDefault(repo)!=following.GetValueOrDefault(repo))
+                            repositoryRevisions[repo]=sourceRevision;
+                    var oldBindings=state.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                    var newBindings=next.Sources.Where(s=>s.PluginId!=null).ToDictionary(s=>s.PluginId!,s=>s.Repo,StringComparer.OrdinalIgnoreCase);
+                    foreach(var id in oldBindings.Keys.Union(newBindings.Keys,StringComparer.OrdinalIgnoreCase))
+                        if(oldBindings.GetValueOrDefault(id)!=newBindings.GetValueOrDefault(id))bindingRevisions[id]=sourceRevision;
+                }
+                state = next;
+                revision++;
             }
-            state = next;
-            revision++;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

@@ -8,15 +8,10 @@ internal sealed partial class Manager
 {
     private async Task<Manifest> ReadRecoveryManifest(string archive,string id,string version)
     {
-        string normalized=NewArchive();
-        try
-        {
-            var manifest=await Task.Run(()=>Packages.Normalize(archive,normalized));
-            if(manifest.ID!=id||manifest.Version!=version)
-                throw new InvalidDataException("Saved recovery package identity changed.");
-            return manifest;
-        }
-        finally{DeleteTemporary(normalized);}
+        var manifest=await Task.Run(()=>Packages.ValidateCanonical(archive));
+        if(manifest.ID!=id||manifest.Version!=version)
+            throw new InvalidDataException("Saved recovery package identity changed.");
+        return manifest;
     }
 
     private async Task<bool> RestoreOriginalPackage(string id,Manifest target,Backup backup,string originalDirectory,

@@ -75,7 +75,8 @@ public partial class SettingsPanel : UserControl
     private async void Labels_Changed(object sender,RoutedEventArgs e)
     {
         if (!ready) return;
-        await manager.Run(() => manager.SetLabels(Labels.IsChecked == true));
+        bool enabled = Labels.IsChecked == true;
+        await manager.Run(() => manager.SetLabels(enabled));
         ready = false;
         Labels.IsChecked = manager.Store.ShowLabels;
         ready = true;

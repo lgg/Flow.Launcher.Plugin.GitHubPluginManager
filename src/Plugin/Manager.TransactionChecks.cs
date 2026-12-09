@@ -70,16 +70,11 @@ internal sealed partial class Manager
     {
         async Task CheckArchive(string name,string sha)
         {
-            string normalized=NewArchive();
-            try
-            {
-                var manifest=await Task.Run(()=>Packages.Normalize(VerifiedArchive(name,sha),normalized));
-                ValidateIdentity(source,manifest);
-                var path=Destination(manifest);
-                if((allowed==null||!SameDirectory(path,allowed))&&PathPresent(path))
-                    throw new InvalidOperationException("Conflicting package directory remains on disk: "+path);
-            }
-            finally{DeleteTemporary(normalized);}
+            var manifest=await Task.Run(()=>Packages.ValidateCanonical(VerifiedArchive(name,sha)));
+            ValidateIdentity(source,manifest);
+            var path=Destination(manifest);
+            if((allowed==null||!SameDirectory(path,allowed))&&PathPresent(path))
+                throw new InvalidOperationException("Conflicting package directory remains on disk: "+path);
         }
         if(pending.OriginalDirectory!=null)
         {
@@ -151,16 +146,22 @@ internal sealed partial class Manager
         return true;
     }
 
-    internal async Task ReconcileAfterStartup()
+    internal Task ReconcileAfterStartup() => Task.Run(ReconcileStartupCore);
+
+    private async Task ReconcileStartupCore()
     {
+        var token = lifetime.Token;
         try
         {
-            await RunChecked(async () =>
+            await mutations.WaitAsync(token);
+            try
             {
+                token.ThrowIfCancellationRequested();
                 // A restart flag is useful for display but not proof: a crash can occur before it is saved.
                 // Startup only verifies loaded packages; installation and removal require explicit actions.
                 foreach(var source in Store.Snapshot().Where(s=>s.Pending!=null))
                 {
+                    token.ThrowIfCancellationRequested();
                     if(Modified(source.PluginId))continue;
                     try
                     {
@@ -174,6 +175,7 @@ internal sealed partial class Manager
                 }
                 foreach(var op in NativeOperations())
                 {
+                    token.ThrowIfCancellationRequested();
                     if(Modified(op.Package.PluginId))continue;
                     try
                     {
@@ -186,8 +188,11 @@ internal sealed partial class Manager
                     }
                     catch(Exception ex){api.LogWarn(nameof(Manager),"Native package still requires recovery: "+ex.Message);}
                 }
-            });
+            }
+            finally { mutations.Release(); }
+            if (!token.IsCancellationRequested) await RefreshLabelsSafe();
         }
+        catch(OperationCanceledException) when(token.IsCancellationRequested) { }
         catch(Exception ex){api.LogWarn(nameof(Manager),"Startup recovery check failed: "+ex.Message);}
     }
 }

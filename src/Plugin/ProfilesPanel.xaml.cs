@@ -83,7 +83,8 @@ public partial class ProfilesPanel : UserControl
     {
         if(loaded==null) throw new InvalidOperationException("Load a profile first.");
         plan.Clear(); ApplyButton.IsEnabled=false;
-        var steps=await manager.PlanProfile(loaded.Profile,token);
+        var profile=loaded.Profile;
+        var steps=await Task.Run(()=>manager.PlanProfile(profile,token),token);
         foreach(var step in steps) plan.Add(new PlanRow(step));
         PreviewHeader.Text=loaded.Profile.Name+" · "+loaded.Revision+" · "+steps.Count+" entries · review each action";
         ApplyButton.IsEnabled=steps.Any(s=>s.Allowed);
@@ -113,16 +114,19 @@ public partial class ProfilesPanel : UserControl
         if(selected.Length==0) throw new InvalidOperationException("Select at least one permitted action.");
         if(api.ShowMsgBox("Apply "+selected.Length+" reviewed actions? Plugins execute code with your account permissions. Approve only a trusted profile. No automatic removals or downgrades.",
             "Apply portable profile",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
-        await manager.RunChecked(async ()=>
+        var bundle=loaded;
+        var location=loadedLocation;
+        ProfileResult[] results=[];
+        await Task.Run(()=>manager.RunChecked(async ()=>
         {
-            var results=await manager.ApplyProfile(loaded,selected,result=>
+            results=await manager.ApplyProfile(bundle,selected,result=>Dispatcher.Invoke(()=>
             {
                 var row=plan.FirstOrDefault(x=>x.Step.Plugin.Key==result.Key);
                 if(row!=null) row.Result=result.Status+": "+result.Detail;
                 Status.Text=result.Status+" · "+result.Key;
-            },token,loadedLocation);
-            Status.Text=results.Count(x=>x.Status=="Applied")+" applied · "+results.Count(x=>x.Status=="Failed")+" failed · "+results.Count(x=>x.Status=="Review")+" need review. Compare again after restarting.";
-        });
+            }),token,location);
+        }),token);
+        Status.Text=results.Count(x=>x.Status=="Applied")+" applied · "+results.Count(x=>x.Status=="Failed")+" failed · "+results.Count(x=>x.Status=="Review")+" need review. Compare again after restarting.";
         ApplyButton.IsEnabled=false;
     });
     private void InspectSettings_Click(object sender,RoutedEventArgs e)=>Run(async token=>

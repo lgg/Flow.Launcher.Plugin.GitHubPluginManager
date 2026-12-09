@@ -39,7 +39,12 @@ public static class Packages
     }
 
     // Validate without extracting executable content; emit a canonical ZIP with the manifest at its root.
-    public static Manifest Normalize(string input, string output)
+    public static Manifest Normalize(string input, string output) => Inspect(input,output);
+
+    // Recovery archives are already canonical. Validate every entry without creating another ZIP.
+    public static Manifest ValidateCanonical(string input) => Inspect(input,null);
+
+    private static Manifest Inspect(string input, string? output)
     {
         if (new FileInfo(input).Length > Releases.MaxArchiveBytes) throw new InvalidDataException("ZIP too large.");
         using var zip = ZipFile.OpenRead(input);
@@ -110,6 +115,17 @@ public static class Packages
         if (!string.IsNullOrWhiteSpace(manifest.IcoPath) &&
             !entries.ContainsKey(prefix + SafePath(manifest.IcoPath.Replace('\\','/'))))
             throw new InvalidDataException("Plugin icon declared in manifest is missing.");
+        if (output == null)
+        {
+            if (prefix.Length != 0 || manifestPath != "plugin.json")
+                throw new InvalidDataException("Saved archive is not canonical.");
+            foreach (var item in entries.Values)
+            {
+                using var source = item.Open();
+                CopyExact(source,Stream.Null,item.Length);
+            }
+            return manifest;
+        }
         using (var target = ZipFile.Open(output, ZipArchiveMode.Create))
         {
             foreach (var folder in folders.Values.Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.Length > prefix.Length))

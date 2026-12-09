@@ -65,7 +65,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
     public Task InitAsync(PluginInitContext ctx)
     {
         context = ctx;
-        try { manager = new Manager(ctx); manager.StartWatch(); _ = manager.ReconcileAfterStartup(); }
+        try { manager = new Manager(ctx); manager.StartWatch(); }
         catch (Exception ex)
         {
             startupError = ex.Message;
@@ -626,7 +626,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             Action = _ => { context.API.ChangeQuery(keyword + " " + command, true); return false; } };
     private Result Run(string title, string subtitle, Func<Task> action, int score = 100,bool refreshLabels=true) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = score,
-            Action = actionContext => { _ = refreshLabels?manager!.Run(action):Task.Run(()=>manager!.Run(action,refreshLabels:false)); return true; } };
+            Action = actionContext => { _ = manager!.Run(action,refreshLabels); return true; } };
     private Result Open(string title, string subtitle, string url) =>
         new() { Title = title, SubTitle = subtitle, IcoPath = Icon, Score = 10,
             Action = _ => { context.API.OpenWebUrl(url); return true; } };
