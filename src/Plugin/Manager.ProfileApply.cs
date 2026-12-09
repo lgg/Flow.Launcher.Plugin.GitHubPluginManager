@@ -105,7 +105,7 @@ internal sealed partial class Manager
         var requested = source with { Prerelease=entry.Prerelease??false,AssetPattern=entry.AssetPattern,ReleaseTag=entry.Version is null or "latest"?null:entry.Version };
         if (step.Action is "Track" or "Configure")
         {
-            Store.Put(requested); GitHub.Invalidate(repo);
+            Store.Put(requested);
             return step.Action == "Configure" ? ApplyPreferences(entry) : null;
         }
         var selection = await ProfileRelease(requested,entry,token);
@@ -133,7 +133,7 @@ internal sealed partial class Manager
             if(!completed&&Store.Find(repo)==requested&&!Modified(entry.Id))
             {
                 if(previous==null)Store.Remove(repo);else Store.Put(previous);
-                GitHub.Invalidate(repo);
+                // The raw release metadata is independent of the restored source policy.
             }
         }
     }

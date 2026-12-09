@@ -813,6 +813,7 @@ try
         using(var queryGate=new ManualResetEventSlim())
         using(var switched=new CancellationTokenSource())
         {
+            github.Invalidate(reviewRepo);
             reviewGate=queryGate;
             reviewEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
             liveResults=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -875,6 +876,7 @@ try
         Check(manager.Store.Revision>beforeRevision &&
             (await launcher.QueryAsync(updateQuery,default)).Single().Title=="Check GitHub releases",
             "source mutation invalidates completed launcher results even outside launcher actions");
+        github.Invalidate(reviewRepo);
         using (reviewGate = new ManualResetEventSlim())
         {
             reviewEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -194,7 +194,7 @@ public partial class InventoryPanel : UserControl
         ReleaseStatus.Text = "Checking GitHub…";
         try
         {
-            var release = await manager.Latest(row.Source ?? new Source(row.Repo),true,token);
+            var release = await manager.Latest(row.Source ?? new Source(row.Repo),false,token);
             releases[row.Repo] = release;
             releaseStatuses[row.Repo] = DescribeRelease(row,release);
         }
@@ -235,7 +235,7 @@ public partial class InventoryPanel : UserControl
             token.ThrowIfCancellationRequested();
             try
             {
-                var release = await manager.Latest(row.Source!,true,token);
+                var release = await manager.Latest(row.Source!,false,token);
                 releases[row.Repo!] = release;
                 releaseStatuses[row.Repo!] = DescribeRelease(row,release);
             }

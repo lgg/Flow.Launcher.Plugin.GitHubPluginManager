@@ -153,6 +153,10 @@ try
     Check(store.Downloads==new DownloadPolicy(3,15),"portable preferences keep local download settings");
     store.SetDownloadPolicy(new());
     Check(new StateStore(storePath).Downloads==new DownloadPolicy(5,10),"reset persists defaults");
+    var checkedAt=DateTimeOffset.UtcNow;
+    store.RecordBackgroundCheck(checkedAt);
+    store.RecordApiPause(checkedAt.AddMinutes(15));
+    Check(new StateStore(storePath).LastBackgroundCheck==checkedAt&&new StateStore(storePath).ApiPauseUntil==checkedAt.AddMinutes(15),"background cadence and cooldown persist");
     Check(new StateStore(storePath).Find(source.Repo)?.PluginId == valid.ID, "source binding persists");
     Reject(() => store.Put(new Source("fork/repo", valid.ID.ToUpperInvariant())), "duplicate plugin binding");
     var bound = store.Find(source.Repo)!;
@@ -426,6 +430,9 @@ try
         Check((await client.LatestAsync(source,"X64",false,default))?.Release.Tag == "v1.2.3", "API JSON deserialization");
         await client.LatestAsync(source,"X64",false,default);
         Check(requests == 1, "cache avoids duplicate request");
+        await client.LatestAsync(source with{Prerelease=true},"ARM64",false,default);
+        await client.LatestAsync(source,"X64",true,default);
+        Check(requests==1,"source policy and immediate refresh reuse raw cached response");
         client.Invalidate(source.Repo);
         await client.LatestAsync(source,"X64",false,default);
         Check(requests == 2, "invalidate refreshes");
@@ -503,9 +510,53 @@ try
     using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Redirect)
     { Headers = { Location = new Uri("https://untrusted.example/test") } })))
         await RejectAsync(() => client.DownloadAsync(source.Repo,downloadAsset,PathFor("redirect.zip"),default), "reject external redirect");
-    using (var client = new GitHubClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
-    { Headers = { { "X-RateLimit-Remaining", "0" } } })))
-        await RejectAsync(() => client.LatestAsync(source,"X64",false,default), "rate limit not reported as no release");
+    int exhaustedRequests=0;
+    DateTimeOffset? savedPause=null;
+    using (var client = new GitHubClient(new FakeHandler(_ =>
+    {
+        exhaustedRequests++;
+        return new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {Headers={{"X-RateLimit-Remaining","0"},{"X-RateLimit-Reset",DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeSeconds().ToString()}}};
+    }),savePause:until=>savedPause=until))
+    {
+        await RejectAsync(()=>client.LatestAsync(source,"X64",false,default),"rate limit not reported as no release");
+        await RejectAsync(()=>client.RepositoryAsync("owner/other",true,default),"cooldown blocks different API endpoint");
+        Check(exhaustedRequests==1&&savedPause>DateTimeOffset.UtcNow&&!client.BackgroundAllowed&&client.Usage.Requests==1,"primary quota halts network and records cooldown");
+    }
+    using(var client=new GitHubClient(new FakeHandler(_=>throw new Exception("No request expected")),initialPause:savedPause))
+        await RejectAsync(()=>client.RepositoryAsync(source.Repo,true,default),"cooldown survives client restart");
+    int secondaryRequests=0;
+    using(var client=new GitHubClient(new FakeHandler(_=>
+    {
+        secondaryRequests++;
+        return new HttpResponseMessage(HttpStatusCode.Forbidden){Content=new StringContent("{\"message\":\"You have exceeded a secondary rate limit\"}")};
+    })))
+    {
+        await RejectAsync(()=>client.LatestAsync(source,"X64",false,default),"secondary 403 detected without retry header");
+        await RejectAsync(()=>client.RepositoryAsync("owner/other",false,default),"secondary cooldown across endpoints");
+        Check(secondaryRequests==1,"secondary backoff prevents retry storm");
+    }
+    int pageRequests=0;
+    using(var client=new GitHubClient(new FakeHandler(_=>
+    {
+        pageRequests++;
+        var history=Enumerable.Range(0,30).Select(i=>R("v1.2."+i,false,i,downloadAsset)).ToArray();
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(history))};
+    })))
+    {
+        await client.LatestAsync(source,"X64",false,default);
+        Check(pageRequests==1,"eligible first page prevents needless release history requests");
+    }
+    int parallelRequests=0;
+    using(var client=new GitHubClient(new FakeHandler(_=>
+    {
+        Interlocked.Increment(ref parallelRequests);
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new[]{R("v1.2.3",false,3,downloadAsset)}))};
+    })))
+    {
+        await Task.WhenAll(Enumerable.Range(0,12).Select(_=>Task.Run(()=>client.LatestAsync(source,"X64",true,default))));
+        Check(parallelRequests==1&&client.Usage.CacheHits==11,"concurrent refreshes share response and immediate polling floor");
+    }
     Reject(() => Repositories.Parse("https://github.com/owner/../another/repo"), "reject normalized dot segments");
     Reject(() => Repositories.Parse("https://github.com/owner/%72epo"), "reject encoded repository path");
     Check(!Packages.SafeComponent("CON .txt") && !Packages.SafeComponent("CONIN$"), "reserved Windows device aliases");

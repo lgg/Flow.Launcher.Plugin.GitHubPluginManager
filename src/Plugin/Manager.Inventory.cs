@@ -450,7 +450,7 @@ internal sealed partial class Manager
     internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)
     {
         var rows=await BrowseInventoryAsync(token);
-        using var limit = new SemaphoreSlim(4);
+        using var limit = new SemaphoreSlim(1);
         var tasks = rows.Select(async row =>
         {
             if (!row.UserPlugin || row.Repo == null) return row;

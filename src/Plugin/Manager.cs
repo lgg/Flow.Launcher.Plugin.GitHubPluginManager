@@ -55,7 +55,11 @@ internal sealed partial class Manager
             throw new InvalidOperationException("Archive directory must not be a junction or symbolic link.");
         pluginRoot = Path.GetFullPath(Path.Combine(api.GetDataDirectory(), "Plugins"));
         ownsGitHub = gitHub == null;
-        GitHub = gitHub ?? new GitHubClient();
+        GitHub = gitHub ?? new GitHubClient(initialPause:Store.ApiPauseUntil,savePause:until=>
+        {
+            try{Store.RecordApiPause(until);}
+            catch(Exception ex){api.LogWarn(nameof(Manager),"Cannot persist API cooldown: "+ex.GetType().Name);}
+        });
         vault = new TokenVault(data);
         try { var saved = vault.Read(); if (saved != null) GitHub.SetToken(saved); }
         catch (Exception) { CredentialError = "The saved GitHub token could not be decrypted. Replace or remove it in plugin settings."; }
@@ -116,7 +120,7 @@ internal sealed partial class Manager
         EnsureNotPending(source);
         api.ShowMsg("Checking GitHub Plugin Manager","Looking for a newer manager release.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var selected = await Latest(source, true, timeout.Token);
+        var selected = await Latest(source, false, timeout.Token);
         if (selected == null || selected.Assets.Count != 1)
             throw new InvalidOperationException("No unambiguous manager release ZIP found.");
         var current = Versions.Parse(CurrentVersion);
@@ -161,19 +165,19 @@ internal sealed partial class Manager
         {
             await Task.Delay(TimeSpan.FromMinutes(2), token);
             using var timer = new PeriodicTimer(TimeSpan.FromMinutes(30));
-            DateTimeOffset last = DateTimeOffset.MinValue;
             do
             {
-                if (!Store.Watch || DateTimeOffset.UtcNow - last < TimeSpan.FromHours(6)) continue;
-                last = DateTimeOffset.UtcNow;
+                var now=DateTimeOffset.UtcNow;
+                if(!Store.Watch||!GitHub.BackgroundAllowed||Store.LastBackgroundCheck is { } last&&now-last<TimeSpan.FromHours(24))continue;
+                Store.RecordBackgroundCheck(now);
                 var changed = new List<string>();
                 foreach (var source in Store.Snapshot())
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!Store.Watch) break;
+                    if (!Store.Watch||!GitHub.BackgroundAllowed) break;
                     try
                     {
-                        if (source.PluginId == null || source.Pending != null || Modified(source.PluginId)) continue;
+                        if (source.PluginId == null || source.Pending != null || source.ReleaseTag!=null || Modified(source.PluginId)) continue;
                         var existing = Installed(source.PluginId);
                         if (existing == null) continue;
                         var selection = await Latest(source, false, token);
@@ -209,7 +213,7 @@ internal sealed partial class Manager
         try { return await GitHub.LatestAsync(source, architecture, refresh, token); }
         catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
         {
-            throw new TimeoutException("GitHub release check timed out (45 seconds). Check your connection, proxy or VPN and retry.",ex);
+            throw new TimeoutException("GitHub release check timed out. Check your connection, proxy or VPN and retry.",ex);
         }
     }
     internal Source Require(string repo) => Store.Find(repo) ?? throw new InvalidOperationException("Track this repository first with ghpm add.");
@@ -262,7 +266,6 @@ internal sealed partial class Manager
         if (changePattern) Releases.AssetFilter(pattern);
         if(changeTag && (!Releases.ValidTag(releaseTag) || repo==SelfRepo&&releaseTag!=null))throw new FormatException("Invalid tag or self-update pin.");
         Store.Put(source with { Prerelease = prerelease ?? source.Prerelease, AssetPattern = changePattern ? pattern : source.AssetPattern,ReleaseTag=changeTag?releaseTag:source.ReleaseTag });
-        GitHub.Invalidate(repo);
         api.ShowMsg("Source settings saved", repo);
         return Task.CompletedTask;
     }

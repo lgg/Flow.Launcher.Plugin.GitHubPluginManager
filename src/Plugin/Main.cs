@@ -102,7 +102,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             Volatile.Write(ref activeReview,null);
             if (tail.Length > 0 && command is not ("list" or "installed" or "forks" or "untracked" or "asset" or "prerelease" or "version"))
                 return [Info("Unexpected arguments", "Type ghpm help to see the command syntax.")];
-            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui" or "status"))
+            if (arg.Length > 0 && command is ("updates" or "check" or "restart" or "backups" or "help" or "gui" or "status" or "api"))
                 return [Info("Unexpected arguments", "This command does not accept a repository.")];
             switch (command)
             {
@@ -138,6 +138,8 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     return [Run("Track " + repo, "Trust this source for future explicit installs and updates. No code is installed now.", () => manager.Add(repo))];
                 case "list":
                     return await ListSources(keyword,string.Join(" ",words.Skip(1)),token);
+                case "api":
+                    return [Info("GitHub API usage",manager.GitHub.Usage.Describe())];
                 case "status":
                     var operation=manager.CurrentPackageOperation;
                     if(operation==null)return [Info("No package operation in this session","Use ghpm self or ghpm install to begin.")];
@@ -232,7 +234,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                     return [Run("Save asset filter", pattern ?? "Clear filter", () => manager.Configure(assetSource.Repo, pattern: pattern, changePattern: true),refreshLabels:false)];
                 case "watch":
                     if (arg.Equals("on", StringComparison.OrdinalIgnoreCase))
-                        return [Run("Enable release notifications", "Checks every six hours while Flow Launcher runs; never installs automatically.", () => manager.SetWatch(true))];
+                        return [Run("Enable release notifications", "Checks at most once per 24 hours; never installs automatically.", () => manager.SetWatch(true))];
                     if (arg.Equals("off", StringComparison.OrdinalIgnoreCase))
                         return [Run("Disable release notifications", "Manual checks remain available.", () => manager.SetWatch(false))];
                     return [Navigate(keyword, "Release notifications: " + (manager.Store.Watch ? "on" : "off"),
@@ -270,8 +272,9 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             ("adopt ", "Take installed plugin under management", "Adopt or verify the current build without installing, updating or restarting."),
             ("self", "Update GitHub Plugin Manager", "Check and install a newer version of this manager."),
             ("status", "Package operation status", "Show the current or most recent download, verification or installation stage."),
-            ("updates", "Available updates", "Check releases using the five-minute cache."),
-            ("check", "Refresh releases", "Force a fresh check for every tracked source."),
+            ("updates", "Available updates", "Reuse recent release metadata."),
+            ("api", "GitHub API usage", "Show observed quota, requests and cooldown without contacting GitHub."),
+            ("check", "Refresh releases", "Revalidate tracked sources conditionally; respect GitHub polling limits."),
             ("update all", "Update all", "Prepare unambiguous newer packages, then restart once."),
             ("install ", "Install from a repository", "Review and choose a release ZIP."),
             ("replace ", "Replace with a fork", "Explicit equal/older version replacement, with backup and two restarts."),
@@ -379,7 +382,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         var sources = manager!.Store.Snapshot();
         if (sources.Count == 0) return [Navigate(keyword, "Add a repository", "Track a source first.", "add ")];
         var local = await manager.BrowseInventoryAsync(token);
-        using var limit = new SemaphoreSlim(4);
+        using var limit = new SemaphoreSlim(1);
         var tasks = sources.Select(async s =>
         {
             await limit.WaitAsync(token);
@@ -412,7 +415,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
         return results;
     }
 
-    private async Task<List<Result>> SourceResults(string keyword, string repo, string command, CancellationToken token,bool refresh=true)
+    private async Task<List<Result>> SourceResults(string keyword, string repo, string command, CancellationToken token,bool refresh=false)
     {
         var source = manager!.Require(repo);
         var results = new List<Result>();
@@ -588,7 +591,7 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
                 lastCompleted[(keyword,key.Command)]=key;
                 // Keep explicit Check again independent of the cached local-only reconstruction.
                 Func<CancellationToken,Task<List<Result>>> nextWork=key.Source!=null&&SourceCommand(key.Command)
-                    ?ct=>SourceResults(keyword,key.Source.Repo,key.Command.Split(' ',2)[0],ct):work;
+                    ?ct=>SourceResults(keyword,key.Source.Repo,key.Command.Split(' ',2)[0],ct,refresh:true):work;
                 PublishReview(keyword,key.Command,ReviewResults(keyword,key.Command,key.Source,nextWork));
                 context.API.ShowMsgWithButton("GitHub check complete","Review results",
                     () => context.API.ChangeQuery(keyword + " " + key.Command,true),key.Command);

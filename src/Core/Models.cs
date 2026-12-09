@@ -135,7 +135,8 @@ public sealed record DownloadPolicy(int IdleMinutes=5,int TotalMinutes=10)
     }
 }
 public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true,
-    int DownloadIdleMinutes=DownloadPolicy.DefaultIdleMinutes,int DownloadTotalMinutes=DownloadPolicy.DefaultTotalMinutes);
+    int DownloadIdleMinutes=DownloadPolicy.DefaultIdleMinutes,int DownloadTotalMinutes=DownloadPolicy.DefaultTotalMinutes,
+    DateTimeOffset? LastBackgroundCheck=null,DateTimeOffset? ApiPauseUntil=null);
 
 public sealed class StateStore
 {
@@ -209,6 +210,10 @@ public sealed class StateStore
     }
     public Source? Find(string repo) { lock(gate) return state.Sources.FirstOrDefault(s => s.Repo == repo); }
     public bool Watch { get { lock (gate) return state.Watch; } }
+    public DateTimeOffset? LastBackgroundCheck { get { lock(gate)return state.LastBackgroundCheck; } }
+    public DateTimeOffset? ApiPauseUntil { get { lock(gate)return state.ApiPauseUntil; } }
+    public void RecordBackgroundCheck(DateTimeOffset at){lock(writeGate)Save(state with{LastBackgroundCheck=at});}
+    public void RecordApiPause(DateTimeOffset until){lock(writeGate)if(state.ApiPauseUntil is not { } old||until>old)Save(state with{ApiPauseUntil=until});}
     public bool ShowLabels { get { lock (gate) return state.ShowLabels; } }
     // Network limits are local to this machine and are not part of portable plugin profiles.
     public DownloadPolicy Downloads
