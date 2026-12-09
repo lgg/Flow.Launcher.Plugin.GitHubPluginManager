@@ -730,7 +730,11 @@ internal sealed partial class Manager
             var bound=Store.Snapshot().SingleOrDefault(s=>string.Equals(s.PluginId,existing.ID,StringComparison.OrdinalIgnoreCase));
             string? reference=null;
             if(bound?.Receipt is { } receipt&&receipt.Version==existing.Version)
+            {
                 reference=await Task.Run(()=>VerifiedArchive(receipt.FileName,receipt.Sha256,token),token);
+                if(await Task.Run(()=>Packages.MatchesDirectory(reference,existing.PluginDirectory,allowDiagnosticLogs:true,token:token),token))
+                    return receipt with{AllowDiagnosticLogs=true};
+            }
             await Task.Run(() => Packages.BackupDirectory(existing.PluginDirectory,raw,omitDiagnosticLogs:true,referenceArchive:reference,token:token),token);
             var manifest = await Task.Run(() => Packages.Prepare(raw, validated,token),token);
             if (manifest.ID != existing.ID || manifest.Version != existing.Version)

@@ -133,7 +133,7 @@ internal sealed partial class Manager
             if(!completed&&Store.Find(repo)==requested&&!Modified(entry.Id))
             {
                 if(previous==null)Store.Remove(repo);else Store.Put(previous);
-                // The raw release metadata is independent of the restored source policy.
+
             }
         }
     }

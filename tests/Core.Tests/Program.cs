@@ -555,7 +555,7 @@ try
     })))
     {
         await client.LatestAsync(source,"X64",false,default);
-        Check(pageRequests==1,"eligible first page prevents needless release history requests");
+        Check(pageRequests==1,"release history uses one bounded request");
     }
     int parallelRequests=0;
     using(var client=new GitHubClient(new FakeHandler(_=>
@@ -646,16 +646,47 @@ try
     using (var client = new GitHubClient(new FakeHandler(req =>
     {
         pages++;
-        var items = req.RequestUri!.Query.EndsWith("page=1",StringComparison.Ordinal)
-            ? Enumerable.Range(1,30).Select(i => R("v1.0."+i,false,1,A("a.zip"))).ToArray()
-            : new[] { R("v2.0.0",false,2,A("b.zip")) };
-        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(items)) };
+        Check(req.RequestUri!.Query.Contains("per_page=100"),"release history requests maximum bounded page");
+        var items=Enumerable.Range(1,30).Select(i=>R("v1.0."+i,false,1,A("a.zip")))
+            .Append(R("v2.0.0",false,2,A("b.zip"))).ToArray();
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(items))};
     })))
     {
-        Check((await client.LatestAsync(source,"X64",false,default))?.Release.Tag == "v2.0.0","pagination compares all published releases");
-        Check(pages == 2,"fetch second page even when first page matches");
-        Check((await client.LatestAsync(source with { AssetPattern = "^a\\.zip$" },"X64",false,default))?.Assets.Single().Name == "a.zip","cache isolated by filter");
-        Check(pages == 4,"changed selection has separate cache entry");
+        Check((await client.LatestAsync(source,"X64",false,default))?.Release.Tag=="v2.0.0","history compares publication dates even for older-positioned releases");
+        Check((await client.LatestAsync(source with{AssetPattern="^a\\.zip$"},"X64",false,default))?.Assets.Single().Name=="a.zip","filter uses same raw history");
+        Check(pages==1,"one history request across different filters");
+    }
+    var cacheClock=new TestClock();
+    int etagCalls=0;
+    using(var client=new GitHubClient(new FakeHandler(req=>
+    {
+        etagCalls++;
+        if(etagCalls==1)return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Headers={ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"release-v1\"")},
+            Content=new StringContent(JsonSerializer.Serialize(new[]{R("v1.2.3",false,3,downloadAsset)}))
+        };
+        Check(req.Headers.IfNoneMatch.Single().Tag=="\"release-v1\"","conditional request uses saved ETag");
+        return new HttpResponseMessage(HttpStatusCode.NotModified);
+    }),clock:cacheClock))
+    {
+        client.SetToken("github_pat_fixture_etag_123456");
+        var first=await client.LatestAsync(source,"X64",false,default);
+        cacheClock.Advance(TimeSpan.FromMinutes(31));
+        var again=await client.LatestAsync(source,"X64",false,default);
+        Check(first?.Release.Tag==again?.Release.Tag&&etagCalls==2&&client.Usage.NotModified==1,"304 reuses cached release without another response body");
+    }
+    int publicRequests=0;
+    using(var client=new GitHubClient(new FakeHandler(req=>
+    {
+        publicRequests++;
+        Check(req.RequestUri!.Host=="github.com"&&req.Headers.Authorization==null,"ordinary public ZIP bypasses REST API and token");
+        return new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(bytes)};
+    })))
+    {
+        client.SetToken("github_pat_fixture_public_route_123456");
+        await client.DownloadAsync(source.Repo,downloadAsset with{Id=42},PathFor("public-auto-route.zip"),default);
+        Check(publicRequests==1&&client.Usage.Requests==0,"public package transfer consumes no REST requests");
     }
     const string fakeToken = "github_pat_fixture_read_only_123456";
     const string anotherToken = "github_pat_fixture_other_123456";
@@ -670,6 +701,11 @@ try
             cdnCalls++;
             Check(req.Headers.Authorization == null,"signed asset CDN does not receive token");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+        }
+        if(uri.Host=="github.com")
+        {
+            Check(req.Headers.Authorization==null,"private public-route probe never sends token");
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
         Check(uri.Host == "api.github.com","authenticated traffic uses GitHub API");
         if (uri.AbsolutePath == "/user")
@@ -708,7 +744,8 @@ try
     }
     using (var client = new GitHubClient(new FakeHandler(req =>
     {
-        Check(req.RequestUri!.Host == "api.github.com","unexpected redirect rejected before request");
+        if(req.RequestUri!.Host=="github.com")return new HttpResponseMessage(HttpStatusCode.NotFound);
+        Check(req.RequestUri.Host == "api.github.com","unexpected redirect rejected before request");
         return new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://evil.example/asset") } };
     })))
     {
@@ -717,6 +754,7 @@ try
     }
     using (var client = new GitHubClient(new FakeHandler(req =>
     {
+        if(req.RequestUri!.Host=="github.com")return new HttpResponseMessage(HttpStatusCode.NotFound);
         Check(req.Headers.Authorization?.Parameter == fakeToken,"direct binary API authorization");
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
     })))
@@ -801,4 +839,11 @@ sealed class StalledDownloadStream(byte[]? data=null,TimeSpan delay=default,int 
     public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
     public override void SetLength(long value)=>throw new NotSupportedException();
     public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+}
+
+sealed class TestClock : TimeProvider
+{
+    private DateTimeOffset now=DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow()=>now;
+    public void Advance(TimeSpan by)=>now+=by;
 }

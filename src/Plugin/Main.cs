@@ -512,7 +512,14 @@ public sealed class Main : IAsyncPlugin, ISettingProvider, IResultUpdated, IDisp
             Title = rebuild ? (LocalOnlyRefresh(key)?"Refresh local results":"Check GitHub releases") : "Check again",
             SubTitle = command + " · network checks run only after selection; no files are changed.",
             IcoPath = Icon, Score = rebuild ? 200 : 5,
-            Action = actionContext => { _ = Task.Run(()=>StartReview(keyword,key,rebuild?CachedSourceWork(key,work):work)); return false; }
+            Action = actionContext =>
+            {
+                var selectedWork=rebuild?CachedSourceWork(key,work):
+                    key.Source!=null&&SourceCommand(key.Command)
+                        ?ct=>SourceResults(keyword,key.Source.Repo,key.Command.Split(' ',2)[0],ct,refresh:true):work;
+                _=Task.Run(()=>StartReview(keyword,key,selectedWork));
+                return false;
+            }
         };
         if (task == null || presentationChanged) return [refresh];
         if (task.IsCompletedSuccessfully) return [..task.Result,refresh];

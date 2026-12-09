@@ -8,6 +8,7 @@ namespace GitHubPluginManager.Core;
 public sealed class GitHubClient : IDisposable
 {
     private readonly HttpClient http;
+    private readonly TimeProvider clock;
     private readonly SemaphoreSlim metadataGate=new(1,1);
     private readonly SemaphoreSlim apiGate=new(1,1);
     private readonly object usageGate=new();
@@ -39,7 +40,7 @@ public sealed class GitHubClient : IDisposable
         {
             lock(usageGate)
             {
-                var now=DateTimeOffset.UtcNow;
+                var now=clock.GetUtcNow();
                 return !(pausedUntil>now)&&!(reset>now&&remaining is { } n&&n<=Math.Max(5,(limit??100)/20));
             }
         }
@@ -48,7 +49,7 @@ public sealed class GitHubClient : IDisposable
     {
         lock(usageGate)
         {
-            if(pausedUntil is { } until&&until>DateTimeOffset.UtcNow)
+            if(pausedUntil is { } until&&until>clock.GetUtcNow())
                 throw new HttpRequestException("GitHub API rate limit: requests paused until "+until.ToLocalTime().ToString("g")+". No request was sent.");
         }
     }
@@ -59,7 +60,7 @@ public sealed class GitHubClient : IDisposable
         DateTimeOffset? changed=null;
         lock(usageGate)
         {
-            var now=DateTimeOffset.UtcNow;
+            var now=clock.GetUtcNow();
             var left=HeaderNumber(response,"X-RateLimit-Remaining");
             var maximum=HeaderNumber(response,"X-RateLimit-Limit");
             var seconds=HeaderNumber(response,"X-RateLimit-Reset");
@@ -133,7 +134,7 @@ public sealed class GitHubClient : IDisposable
             token.ThrowIfCancellationRequested();
             if(Volatile.Read(ref credentials)!=auth)throw new InvalidOperationException("GitHub authorization changed.");
             metadata.TryGetValue(key,out var cached);
-            var now=DateTimeOffset.UtcNow;
+            var now=clock.GetUtcNow();
             bool Recent(CachedJson value)=>now-value.At<(value.Missing?TimeSpan.FromMinutes(5):ttl);
             if(cached!=null&&((!refresh&&Recent(cached))||!ReferenceEquals(before,cached)||
                 now-cached.At<cached.PollInterval))
@@ -149,7 +150,7 @@ public sealed class GitHubClient : IDisposable
             try{response=await GetAsync(uri,false,auth.Token,timeout.Token,cached?.ETag);}
             catch(HttpRequestException ex) when(ex.StatusCode==HttpStatusCode.NotFound)
             {
-                if(Volatile.Read(ref credentials)==auth)SaveCache(key,new([],null,DateTimeOffset.UtcNow,TimeSpan.FromSeconds(15),true));
+                if(Volatile.Read(ref credentials)==auth)SaveCache(key,new([],null,clock.GetUtcNow(),TimeSpan.FromSeconds(15),true));
                 throw;
             }
             using(response)
@@ -171,7 +172,7 @@ public sealed class GitHubClient : IDisposable
                 }
                 if(bytes.Length>max)throw new InvalidDataException("GitHub response exceeds limit.");
                 if(Volatile.Read(ref credentials)!=auth)throw new InvalidOperationException("GitHub authorization changed.");
-                SaveCache(key,new(bytes,response.Headers.ETag?.ToString()??(response.StatusCode==HttpStatusCode.NotModified?cached?.ETag:null),DateTimeOffset.UtcNow,poll));
+                SaveCache(key,new(bytes,response.Headers.ETag?.ToString()??(response.StatusCode==HttpStatusCode.NotModified?cached?.ETag:null),clock.GetUtcNow(),poll));
                 return bytes;
             }
         }
@@ -201,8 +202,9 @@ public sealed class GitHubClient : IDisposable
         return info;
     }
 
-    public GitHubClient(HttpMessageHandler? handler = null,DateTimeOffset? initialPause=null,Action<DateTimeOffset>? savePause=null)
+    public GitHubClient(HttpMessageHandler? handler = null,DateTimeOffset? initialPause=null,Action<DateTimeOffset>? savePause=null,TimeProvider? clock=null)
     {
+        this.clock=clock??TimeProvider.System;
         this.savePause=savePause;
         pausedUntil=initialPause;
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
@@ -215,18 +217,13 @@ public sealed class GitHubClient : IDisposable
         var auth=Volatile.Read(ref credentials);
         string repo=Repositories.Parse(source.Repo);
         if(source.ReleaseTag!=null)return await ReadTagged(source,source.ReleaseTag,architecture,auth,refresh,token);
-        for(int page=1;page<=3;page++)
-        {
-            var uri=new Uri($"https://api.github.com/repos/{repo}/releases?per_page=30&page={page}");
-            byte[] data=await ReadJson(uri,8*1024*1024,auth,refresh,TimeSpan.FromMinutes(30),token);
-            var releases=JsonSerializer.Deserialize<List<Release>>(data)??throw new InvalidDataException("GitHub returned an invalid release list.");
-            if(Volatile.Read(ref credentials)!=auth)throw new InvalidOperationException("GitHub authorization changed. Check releases again.");
-            // GitHub returns newest releases first. Older pages are only needed if this page contains no eligible ZIP.
-            var result=Releases.Select(releases,source,architecture);
-            if(result!=null)return result;
-            if(releases.Count<30)break;
-        }
-        return null;
+        // One maximum-size page replaces three 30-item pages. Compare publication dates across
+        // the bounded history, including old drafts published later; never infer ordering from page position.
+        var uri=new Uri($"https://api.github.com/repos/{repo}/releases?per_page=100&page=1");
+        byte[] data=await ReadJson(uri,24*1024*1024,auth,refresh,TimeSpan.FromMinutes(30),token);
+        var releases=JsonSerializer.Deserialize<List<Release>>(data)??throw new InvalidDataException("GitHub returned an invalid release list.");
+        if(Volatile.Read(ref credentials)!=auth)throw new InvalidOperationException("GitHub authorization changed. Check releases again.");
+        return Releases.Select(releases.Take(100),source,architecture);
     }
 
     public async Task<LoadedProfile> LoadProfileAsync(ProfileReference reference,CancellationToken token)
@@ -359,11 +356,26 @@ public sealed class GitHubClient : IDisposable
             throw new InvalidDataException("Asset URL does not belong to the tracked GitHub repository.");
         if (asset.Size <= 0 || asset.Size > Releases.MaxArchiveBytes) throw new InvalidDataException("Invalid ZIP size.");
         var auth = Volatile.Read(ref credentials);
-        publicDownload=publicDownload||privateRepositories.TryGetValue((auth.Generation,Repositories.Parse(repo)),out bool isPrivate)&&!isPrivate;
-        if (!publicDownload && auth.Token != null && asset.Id <= 0)
+        var repositoryKey=(auth.Generation,Repositories.Parse(repo));
+        bool known=privateRepositories.TryGetValue(repositoryKey,out bool isPrivate);
+        bool requireAuth=!publicDownload&&auth.Token!=null&&known&&isPrivate;
+        if(!publicDownload&&auth.Token!=null&&(!known||isPrivate)&&asset.Id<=0)
             throw new InvalidDataException("Authenticated downloads require a GitHub release asset ID. Refresh releases.");
-        var requestUri = publicDownload || auth.Token == null ? url :
-            new Uri($"https://api.github.com/repos/{Repositories.Parse(repo)}/releases/assets/{asset.Id}");
+        Uri AssetApi()=>new($"https://api.github.com/repos/{repositoryKey.Item2}/releases/assets/{asset.Id}");
+        async Task<HttpResponseMessage> OpenDownload(CancellationToken ct)
+        {
+            if(requireAuth)return await GetAsync(AssetApi(),true,auth.Token,ct);
+            try{return await GetAsync(url,true,null,ct);}
+            catch(HttpRequestException ex) when(!publicDownload&&auth.Token!=null&&asset.Id>0&&
+                ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
+            {
+                // A public URL needs no REST request. Use the authenticated asset route only
+                // if GitHub refuses public access, without a separate repository visibility lookup.
+                var response=await GetAsync(AssetApi(),true,auth.Token,ct);
+                if(Volatile.Read(ref credentials)==auth)privateRepositories[repositoryKey]=true;
+                return response;
+            }
+        }
         bool created=false;
         long received=0;
         try
@@ -376,7 +388,7 @@ public sealed class GitHubClient : IDisposable
                 try
                 {
                     transferred?.Invoke(0);
-                    using var response=await GetAsync(requestUri,true,publicDownload?null:auth.Token,idle.Token);
+                    using var response=await OpenDownload(idle.Token);
                     if(response.Content.Headers.ContentLength is long length&&length!=asset.Size)
                         throw new InvalidDataException("Download length differs from GitHub metadata.");
                     await using var source=await response.Content.ReadAsStreamAsync(idle.Token);
