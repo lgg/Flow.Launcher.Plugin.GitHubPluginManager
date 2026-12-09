@@ -78,7 +78,7 @@ ghpm source owner/repo
 
 Tracking does not install code. Select the compatible release package, review its plugin identity and approve installation if you trust the source. Use `ghpm bind owner/repo` to link an existing installation for tracking, or `ghpm adopt owner/repo` to accept the installed build for future managed updates. Neither reinstalls the plugin; adoption does not prove the installed build's origin.
 
-To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). The open launcher automatically replaces the checking status with the results when the check finishes. Choose the release ZIP directly. If you have switched to another query, the **Review results** notification lets you return to the completed check. Checks and downloads report their status; use `ghpm status` to see download progress, inactivity and elapsed time, validation, backup or installation details. Configure GitHub package timeouts under Settings → Download timeouts (5 minutes without data, 10 minutes total by default). Tracking alone never installs a plugin.
+To install or update directly, enter `ghpm install owner/repo` or `ghpm update owner/repo` and select **Check GitHub releases** (or **Track and check** for a new repository). The open launcher automatically replaces the checking status with the results when the check finishes. Choose the release ZIP directly. If you have switched to another query, the **Review results** notification lets you return to the completed check. Checks and downloads report their status; use `ghpm status` to see download progress, inactivity and elapsed time, validation, backup or installation details. Use `ghpm api` to inspect observed API usage and quota without network calls. Settings let you configure backup retention and notification categories; source settings override backup retention per repository. Configure GitHub package timeouts under Settings → Download timeouts (5 minutes without data, 10 minutes total by default). Tracking alone never installs a plugin.
 
 Check for updates with `ghpm updates`, or prepare eligible batch updates with `ghpm update all`.
 
@@ -165,7 +165,7 @@ See the [profile guide](docs/profiles.md) for supported formats, size limits, de
 | `ghpm source owner/repo` | Inspect releases and choose a package |
 | `ghpm install owner/repo` / `ghpm update owner/repo` | Track if needed, check releases and choose a ZIP |
 | `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build |
-| `ghpm updates` / `ghpm check` | Check releases or refresh without the cache |
+| `ghpm updates` / `ghpm check` | Use cached releases or conditionally revalidate |
 | `ghpm update all` | Prepare eligible batch updates |
 | `ghpm version owner/repo TAG` | Pin a release tag; use `latest` to clear |
 | `ghpm replace owner/repo` | Explicitly replace with an equal/older fork |

@@ -13,6 +13,7 @@ public partial class SettingsPanel : UserControl
     private bool ready;
     private bool busy;
     private bool downloadBusy;
+    private bool operationBusy;
 
     internal SettingsPanel(Manager manager, IPublicAPI api, bool standalone = false)
     {
@@ -24,10 +25,12 @@ public partial class SettingsPanel : UserControl
         Watch.IsChecked = manager.Store.Watch;
         VersionText.Text = "Installed manager version: " + manager.CurrentVersion;
         RefreshDownloads();
+        RefreshOperations();
+        RefreshApiUsage();
         RefreshStatus();
         ready = true;
         Unloaded += (_, _) => TokenInput.Clear();
-        IsVisibleChanged+=(_,_)=>{if(IsVisible&&!busy){ready=false;Labels.IsChecked=manager.Store.ShowLabels;Watch.IsChecked=manager.Store.Watch;ready=true;if(!downloadBusy)RefreshDownloads();}};
+        IsVisibleChanged+=(_,_)=>{if(IsVisible&&!busy){ready=false;Labels.IsChecked=manager.Store.ShowLabels;Watch.IsChecked=manager.Store.Watch;ready=true;if(!downloadBusy)RefreshDownloads();if(!operationBusy)RefreshOperations();RefreshApiUsage();}};
     }
 
     private void RefreshStatus() => AuthStatus.Text = manager.CredentialError ??
@@ -94,6 +97,41 @@ public partial class SettingsPanel : UserControl
         Watch.IsChecked = manager.Store.Watch;
         ready = true;
     }
+
+    private void RefreshApiUsage()=>ApiUsageText.Text=manager.GitHub.Usage.Describe();
+    private void RefreshApiUsage_Click(object sender,RoutedEventArgs e)=>RefreshApiUsage();
+
+    private void RefreshOperations()
+    {
+        KeepBackups.IsChecked=manager.Store.KeepBackups;
+        var prefs=manager.Store.Notifications;
+        NotifyProgress.IsChecked=prefs.Progress;
+        NotifyReview.IsChecked=prefs.ReviewComplete;
+        NotifySource.IsChecked=prefs.SourceChanges;
+        NotifyRestart.IsChecked=prefs.RestartRequired;
+        NotifyRecovery.IsChecked=prefs.Recovery;
+        NotifyBatch.IsChecked=prefs.BatchResult;
+        OperationPreferencesStatus.Text="";
+    }
+
+    private async Task SaveOperations(bool backups,NotificationPreferences preferences)
+    {
+        if(operationBusy)return;
+        operationBusy=true;
+        OperationFields.IsEnabled=OperationButtons.IsEnabled=false;
+        try
+        {
+            await Task.Run(()=>manager.Store.SetOperationPreferences(backups,preferences));
+            RefreshOperations();
+            OperationPreferencesStatus.Text="Saved.";
+        }
+        catch(Exception){OperationPreferencesStatus.Text="Could not save preferences. Previous settings were kept.";}
+        finally{operationBusy=false;OperationFields.IsEnabled=OperationButtons.IsEnabled=true;}
+    }
+    private async void SaveOperations_Click(object sender,RoutedEventArgs e)=>
+        await SaveOperations(KeepBackups.IsChecked==true,new(NotifyProgress.IsChecked==true,NotifyReview.IsChecked==true,
+            NotifySource.IsChecked==true,NotifyRestart.IsChecked==true,NotifyRecovery.IsChecked==true,NotifyBatch.IsChecked==true));
+    private async void ResetOperations_Click(object sender,RoutedEventArgs e)=>await SaveOperations(true,new());
 
     private void RefreshDownloads()
     {

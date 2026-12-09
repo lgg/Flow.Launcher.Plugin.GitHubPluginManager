@@ -447,6 +447,7 @@ try
         activeTransfer.Describe(transferTime.AddSeconds(5)).Contains("No data 00:00:05 / 00:02:00")&&
         activeTransfer.Describe(transferTime.AddSeconds(5)).Contains("00:15:00"),
         "status distinguishes active transfer and idle time using configured limits");
+    manager.Store.SetOperationPreferences(true,new(Progress:true,ReviewComplete:true,SourceChanges:true,Recovery:true));
     flow.PackageNotifications.Clear();
     await manager.UpdateSelf();
     Check(manager.Store.Downloads==new DownloadPolicy(2,15),"self-update keeps local download settings");
@@ -463,6 +464,27 @@ try
     flow.Restart();
     await manager.ReconcileAfterStartup();
     Check(manager.Installed(Manager.SelfId)?.Version == "1.2.0"&&manager.Require(Manager.SelfRepo).Pending==null,"self update loads newer version and finalizes");
+    var previousSelf=manager.Require(Manager.SelfRepo);
+    manager.Store.SetOperationPreferences(true,new(ReviewComplete:true));
+    await manager.SetBackupPolicy(Manager.SelfRepo,false);
+    Publish(Manager.SelfRepo,"1.3.0",Manager.SelfId,"GitHub Plugin Manager");
+    flow.PackageNotifications.Clear();
+    await manager.UpdateSelf();
+    var pendingSelf=manager.Require(Manager.SelfRepo);
+    Check(pendingSelf.Pending!=null&&pendingSelf.Backup!=null&&File.Exists(Path.Combine(manager.Archives,pendingSelf.Backup.FileName)),
+        "opt-out retains necessary backup while update is pending");
+    Check(!flow.PackageNotifications.Contains("Downloading plugin package")&&manager.CurrentPackageOperation?.Stage=="Package staged",
+        "quiet progress suppresses toasts but preserves operation status");
+    flow.Restart();
+    await manager.ReconcileAfterStartup();
+    var finalSelf=manager.Require(Manager.SelfRepo);
+    Check(finalSelf.Pending==null&&finalSelf.Backup==null&&finalSelf.Receipt!=null&&
+        File.Exists(Path.Combine(manager.Archives,finalSelf.Receipt.FileName))&&
+        !File.Exists(Path.Combine(manager.Archives,pendingSelf.Backup!.FileName))&&
+        !File.Exists(Path.Combine(manager.Archives,previousSelf.Receipt!.FileName)),
+        "verified update removes old backups and old receipt only after finalization, preserves current receipt");
+    await manager.SetBackupPolicy(Manager.SelfRepo,null);
+    manager.Store.SetOperationPreferences(true,new(Progress:true,ReviewComplete:true,SourceChanges:true,Recovery:true));
 
     const string token = "github_pat_fixture_local_encryption_123456";
     Check(await manager.SaveToken(token,default) == "fixture-user","verify and save PAT");
@@ -813,6 +835,7 @@ try
         using(var queryGate=new ManualResetEventSlim())
         using(var switched=new CancellationTokenSource())
         {
+            github.Invalidate(reviewRepo);
             reviewGate=queryGate;
             reviewEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
             liveResults=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -875,6 +898,7 @@ try
         Check(manager.Store.Revision>beforeRevision &&
             (await launcher.QueryAsync(updateQuery,default)).Single().Title=="Check GitHub releases",
             "source mutation invalidates completed launcher results even outside launcher actions");
+        github.Invalidate(reviewRepo);
         using (reviewGate = new ManualResetEventSlim())
         {
             reviewEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);

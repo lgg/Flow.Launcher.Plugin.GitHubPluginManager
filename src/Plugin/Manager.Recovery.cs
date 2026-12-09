@@ -169,7 +169,7 @@ internal sealed partial class Manager
                 if(target.ID!=source.Pending.PluginId||target.Version!=source.Pending.Version||!InitialInstallAbsent(target))
                     throw new InvalidOperationException("Cannot cancel while any installation files remain. Resolve the conflict or resume first.");
                 Store.Put(BeforeForwardUpdate(source));
-                api.ShowMsg("Pending installation cleared","Saved package retained.");
+                Notify(NoticeKind.Recovery,"Pending installation cleared","Saved package retained.");
                 return;
             }
             finally { DeleteTemporary(normalized); }
@@ -211,6 +211,6 @@ internal sealed partial class Manager
             }
             finally{DeleteTemporary(normalized);}
         }
-        api.ShowMsg("Pending operation cleared", "All backup and pending ZIP archives were kept.");
+        Notify(NoticeKind.Recovery,"Pending operation cleared", "All backup and pending ZIP archives were kept.");
     }
 }

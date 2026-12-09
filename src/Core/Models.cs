@@ -120,7 +120,7 @@ public sealed record Backup(string FileName, string Sha256, string Version, Date
 public sealed record PriorUpdateBinding(string? PluginId, string? Name, Backup? Backup, string OriginalDirectory);
 public sealed record Pending(string FileName, string Sha256, string Version, string PluginId, string Kind, PriorUpdateBinding? Prior = null, string? OriginalDirectory = null, bool AwaitingRestart = false, bool RestoreOriginal = false);
 public sealed record Source(string Repo, string? PluginId = null, string? Name = null,
-    bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null, bool Adopted = false, string? ReleaseTag = null);
+    bool Prerelease = false, string? AssetPattern = null, Backup? Backup = null, Pending? Pending = null, Backup? Receipt = null, bool Adopted = false, string? ReleaseTag = null, bool? KeepBackups=null);
 public sealed record DownloadPolicy(int IdleMinutes=5,int TotalMinutes=10)
 {
     public const int DefaultIdleMinutes=5;
@@ -134,8 +134,21 @@ public sealed record DownloadPolicy(int IdleMinutes=5,int TotalMinutes=10)
         if(!IsValid)throw new ArgumentOutOfRangeException(nameof(IdleMinutes),"Use 1–120 whole minutes; no-progress timeout must not exceed the total download timeout.");
     }
 }
+public enum NoticeKind { Progress, ReviewComplete, SourceChanges, RestartRequired, Recovery, BatchResult }
+public sealed record NotificationPreferences(bool Progress=false,bool ReviewComplete=false,bool SourceChanges=false,
+    bool RestartRequired=true,bool Recovery=false,bool BatchResult=true)
+{
+    public bool Allows(NoticeKind kind)=>kind switch
+    {
+        NoticeKind.Progress=>Progress,NoticeKind.ReviewComplete=>ReviewComplete,NoticeKind.SourceChanges=>SourceChanges,
+        NoticeKind.RestartRequired=>RestartRequired,NoticeKind.Recovery=>Recovery,NoticeKind.BatchResult=>BatchResult,
+        _=>false
+    };
+}
 public sealed record State(List<Source> Sources, bool Watch = false, bool ShowLabels = true,
-    int DownloadIdleMinutes=DownloadPolicy.DefaultIdleMinutes,int DownloadTotalMinutes=DownloadPolicy.DefaultTotalMinutes);
+    int DownloadIdleMinutes=DownloadPolicy.DefaultIdleMinutes,int DownloadTotalMinutes=DownloadPolicy.DefaultTotalMinutes,
+    DateTimeOffset? LastBackgroundCheck=null,DateTimeOffset? ApiPauseUntil=null,
+    bool KeepBackups=true,NotificationPreferences? Notifications=null);
 
 public sealed class StateStore
 {
@@ -209,7 +222,19 @@ public sealed class StateStore
     }
     public Source? Find(string repo) { lock(gate) return state.Sources.FirstOrDefault(s => s.Repo == repo); }
     public bool Watch { get { lock (gate) return state.Watch; } }
+    public DateTimeOffset? LastBackgroundCheck { get { lock(gate)return state.LastBackgroundCheck; } }
+    public DateTimeOffset? ApiPauseUntil { get { lock(gate)return state.ApiPauseUntil; } }
+    public void RecordBackgroundCheck(DateTimeOffset at){lock(writeGate)Save(state with{LastBackgroundCheck=at});}
+    public void RecordApiPause(DateTimeOffset until){lock(writeGate)if(state.ApiPauseUntil is not { } old||until>old)Save(state with{ApiPauseUntil=until});}
     public bool ShowLabels { get { lock (gate) return state.ShowLabels; } }
+    public bool KeepBackups { get { lock(gate)return state.KeepBackups; } }
+    public NotificationPreferences Notifications { get { lock(gate)return state.Notifications??new(); } }
+    public bool RetainBackups(Source source){lock(gate)return source.KeepBackups??state.KeepBackups;}
+    public void SetOperationPreferences(bool backups,NotificationPreferences notifications)
+    {
+        ArgumentNullException.ThrowIfNull(notifications);
+        lock(writeGate)Save(state with{KeepBackups=backups,Notifications=notifications});
+    }
     // Network limits are local to this machine and are not part of portable plugin profiles.
     public DownloadPolicy Downloads
     {

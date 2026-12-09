@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.4
+
+- Share bounded raw release metadata across commands, filters and architecture; fetch up to 100 releases in one request. Reuse 30-minute release and 24-hour repository caches, immutable profile object caches, cached not-found results and conditional ETags. Serialize API requests and respect polling floors.
+- Pause REST requests on primary and secondary rate-limit responses, honor reset and Retry-After headers, persist cooldown across restarts and reserve quota for manual actions. Optional background release scans run at most once per 24 hours across restarts and skip pinned sources. Public ZIPs use direct downloads; authenticated asset requests are used only when needed.
+- Add local-only API request/cache/quota statistics in Settings and `ghpm api`, without extra API calls.
+- Add global previous-version backup retention and per-repository override. Reuse a verified release archive as a recovery backup when it exactly matches the current installation. Opted-out operations retain required recovery data until verified completion, then discard unreferenced previous-version archives while preserving the current release receipt.
+- Add independent notification preferences, with intermediate progress, successful release review, source changes and recovery toasts disabled by default. Keep errors and confirmations visible; progress remains available in `ghpm status`.
+
 ## 1.6.3
 
 - Configure independent GitHub package inactivity and total transfer timeouts in Settings (defaults: 5 and 10 minutes, respectively). Inactivity resets only on received bytes; the total limit includes response headers and redirects and never resets. Changes apply to the next transfer.

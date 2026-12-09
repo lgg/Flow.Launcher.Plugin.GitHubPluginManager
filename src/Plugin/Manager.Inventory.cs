@@ -450,7 +450,7 @@ internal sealed partial class Manager
     internal async Task<List<InventoryRow>> Discover(bool refresh,CancellationToken token)
     {
         var rows=await BrowseInventoryAsync(token);
-        using var limit = new SemaphoreSlim(4);
+        using var limit = new SemaphoreSlim(1);
         var tasks = rows.Select(async row =>
         {
             if (!row.UserPlugin || row.Repo == null) return row;
@@ -492,7 +492,7 @@ internal sealed partial class Manager
             if (notify && api.ShowMsgBox($"Track {metadata.Name} from {row.Repo}?\nPackage ID verified: {manifest.ID}.\nThis does not install code or establish the origin of the installed build. Trust the repository before approving future updates.",
                 "Confirm GitHub source",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return;
             Store.Put(source with { PluginId = metadata.ID,Name = metadata.Name });
-            if (notify) api.ShowMsg("Source imported",metadata.Name + " — tracked, installed files unchanged.");
+            if (notify) Notify(NoticeKind.SourceChanges,"Source imported",metadata.Name + " — tracked, installed files unchanged.");
         }
         finally { DeleteTemporary(raw); DeleteTemporary(normalized); }
     }
@@ -501,7 +501,7 @@ internal sealed partial class Manager
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var rows = (await Discover(false,timeout.Token)).Where(r => r.CanImport).ToList();
-        if (rows.Count == 0) { api.ShowMsg("Import sources","No verified GitHub candidates to import."); return; }
+        if (rows.Count == 0) { Notify(NoticeKind.BatchResult,"Import sources","No verified GitHub candidates to import."); return; }
         if (api.ShowMsgBox("Track these repositories after checking their release package IDs?\n\n" +
             string.Join("\n",rows.Select(r => r.Name + " — " + r.Repo)) +
             "\n\nNo installed files will change. Only approve trusted sources.",
@@ -521,7 +521,7 @@ internal sealed partial class Manager
             }
             catch (Exception ex) { errors.Add(row.Name + ": " + ex.Message); }
         }
-        api.ShowMsg("Import completed",$"{imported} imported, {skipped} skipped (no unique ZIP), {errors.Count} failed." +
+        Notify(NoticeKind.BatchResult,"Import completed",$"{imported} imported, {skipped} skipped (no unique ZIP), {errors.Count} failed." +
             (errors.Count == 0 ? "" : " First error: " + errors[0]));
     }
 
