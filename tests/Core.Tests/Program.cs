@@ -550,7 +550,7 @@ try
     using(var client=new GitHubClient(new FakeHandler(_=>
     {
         pageRequests++;
-        var history=Enumerable.Range(0,30).Select(i=>R("v1.2."+i,false,i,downloadAsset)).ToArray();
+        var history=Enumerable.Range(1,30).Select(i=>R("v1.2."+i,false,i,downloadAsset)).ToArray();
         return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(history))};
     })))
     {
