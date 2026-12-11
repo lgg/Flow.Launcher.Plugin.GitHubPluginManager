@@ -21,7 +21,14 @@
     <a href="#commands">Commands</a> ·
     <a href="#documentation">Documentation</a>
   </p>
+  <p><strong>Quick installation</strong><br><sub>Open Flow Launcher, paste the command below and select the install result.</sub></p>
 </div>
+
+```text
+pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/releases/latest/download/Flow.Launcher.Plugin.GitHubPluginManager.zip
+```
+
+<p align="center"><sub>Already installed? Update with <code>ghpm self</code>.</sub></p>
 
 ---
 
