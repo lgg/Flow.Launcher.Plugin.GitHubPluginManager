@@ -15,33 +15,182 @@
   </p>
   <p>
     <a href="#features">Features</a> ·
+    <a href="#commands">Commands</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#getting-started">Getting started</a> ·
     <a href="#portable-profiles">Portable profiles</a> ·
-    <a href="#commands">Commands</a> ·
     <a href="#documentation">Documentation</a>
   </p>
 </div>
 
 ---
 
-## Features
+<div align="center">
+  <p><strong>Quick installation</strong></p>
+  <p>Open Flow Launcher, paste the command below and select the install result.</p>
+</div>
 
-| Feature | What you can do |
-| --- | --- |
-| **GitHub plugins and forks** | Track public or private repositories, inspect releases, install and update compatible ZIP packages independently of the official store. |
-| **Visual manager** | Browse installed plugins and sources, filter tracked and managed plugins, discover forks and inspect available updates in a dedicated window. |
-| **Existing plugins** | Verify a plugin's ID and bind or adopt its GitHub source without reinstalling. See tracked and managed labels in the native Plugins list. |
-| **Release controls** | Choose stable or prerelease channels, pin an exact release tag and filter ZIP filenames and exclude incompatible architecture markers. |
-| **Batch updates** | Review and apply eligible updates together, with optional update notifications. |
-| **Portable profiles** | Export and restore a mixed Store/GitHub setup, including tracked sources and selected preferences, using JSON, ZIP or a public/private GitHub repository. |
-| **Settings migration** | Discover eligible settings and supported custom icons, choose files, review exclusions and restore settings with local backup and rollback. |
-| **Saved profiles** | Save profile references, compare with the current installation, inherit base profiles for different devices and apply selected changes. |
-| **Backups and recovery** | Back up installed packages before updates, explicitly replace equal/older fork versions, roll back and resume interrupted operations. |
-| **Private repositories** | Authenticate with a personal access token encrypted for your Windows account. |
-| **Self-update** | Update the manager directly from Flow Launcher using `ghpm self`. |
+```text
+pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/releases/latest/download/Flow.Launcher.Plugin.GitHubPluginManager.zip
+```
 
-## Installation
+<p align="center">Already installed? Update with <code>ghpm self</code>.</p>
+
+---
+
+<h2 align="center">Features</h2>
+
+<table width="100%">
+  <thead>
+    <tr>
+      <th width="300">Feature</th>
+      <th width="740">What you can do</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>GitHub plugins and forks</strong></td>
+      <td>Track public or private repositories, inspect releases, install and update compatible ZIP packages independently of the official store.</td>
+    </tr>
+    <tr>
+      <td><strong>Visual manager</strong></td>
+      <td>Browse installed plugins and sources, filter tracked and managed plugins, discover forks and inspect available updates in a dedicated window.</td>
+    </tr>
+    <tr>
+      <td><strong>Existing plugins</strong></td>
+      <td>Verify a plugin's ID and bind or adopt its GitHub source without reinstalling. See tracked and managed labels in the native Plugins list.</td>
+    </tr>
+    <tr>
+      <td><strong>Release controls</strong></td>
+      <td>Choose stable or prerelease channels, pin an exact release tag and filter ZIP filenames and exclude incompatible architecture markers.</td>
+    </tr>
+    <tr>
+      <td><strong>Batch updates</strong></td>
+      <td>Review and apply eligible updates together, with optional update notifications.</td>
+    </tr>
+    <tr>
+      <td><strong>Portable profiles</strong></td>
+      <td>Export and restore a mixed Store/GitHub setup, including tracked sources and selected preferences, using JSON, ZIP or a public/private GitHub repository.</td>
+    </tr>
+    <tr>
+      <td><strong>Settings migration</strong></td>
+      <td>Discover eligible settings and supported custom icons, choose files, review exclusions and restore settings with local backup and rollback.</td>
+    </tr>
+    <tr>
+      <td><strong>Saved profiles</strong></td>
+      <td>Save profile references, compare with the current installation, inherit base profiles for different devices and apply selected changes.</td>
+    </tr>
+    <tr>
+      <td><strong>Backups and recovery</strong></td>
+      <td>Back up installed packages before updates, explicitly replace equal/older fork versions, roll back and resume interrupted operations.</td>
+    </tr>
+    <tr>
+      <td><strong>Private repositories</strong></td>
+      <td>Authenticate with a personal access token encrypted for your Windows account.</td>
+    </tr>
+    <tr>
+      <td><strong>Self-update</strong></td>
+      <td>Update the manager directly from Flow Launcher using <code>ghpm self</code>.</td>
+    </tr>
+  </tbody>
+</table>
+
+---
+
+<h2 align="center">Commands</h2>
+
+<table width="100%">
+  <thead>
+    <tr>
+      <th width="480">Command</th>
+      <th width="560">Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>ghpm</code> / <code>ghpm gui</code></td>
+      <td>Open the command menu or visual manager</td>
+    </tr>
+    <tr>
+      <td><code>ghpm installed</code> / <code>ghpm forks</code></td>
+      <td>Browse installed plugins and detected forks</td>
+    </tr>
+    <tr>
+      <td><code>ghpm untracked</code> / <code>ghpm import all</code></td>
+      <td>Discover and import existing sources</td>
+    </tr>
+    <tr>
+      <td><code>ghpm add owner/repo</code></td>
+      <td>Track a repository</td>
+    </tr>
+    <tr>
+      <td><code>ghpm list [search]</code></td>
+      <td>Browse tracked sources</td>
+    </tr>
+    <tr>
+      <td><code>ghpm source owner/repo</code></td>
+      <td>Inspect releases and choose a package</td>
+    </tr>
+    <tr>
+      <td><code>ghpm install owner/repo</code> / <code>ghpm update owner/repo</code></td>
+      <td>Track if needed, check releases and choose a ZIP</td>
+    </tr>
+    <tr>
+      <td><code>ghpm bind owner/repo</code> / <code>ghpm adopt owner/repo</code></td>
+      <td>Link or accept an installed build</td>
+    </tr>
+    <tr>
+      <td><code>ghpm updates</code> / <code>ghpm check</code></td>
+      <td>Use cached releases or conditionally revalidate</td>
+    </tr>
+    <tr>
+      <td><code>ghpm update all</code></td>
+      <td>Prepare eligible batch updates</td>
+    </tr>
+    <tr>
+      <td><code>ghpm version owner/repo TAG</code></td>
+      <td>Pin a release tag; use <code>latest</code> to clear</td>
+    </tr>
+    <tr>
+      <td><code>ghpm replace owner/repo</code></td>
+      <td>Explicitly replace with an equal/older fork</td>
+    </tr>
+    <tr>
+      <td><code>ghpm rollback owner/repo</code></td>
+      <td>Restore the previous saved package</td>
+    </tr>
+    <tr>
+      <td><code>ghpm export</code> / <code>ghpm profile</code></td>
+      <td>Export or restore a portable setup</td>
+    </tr>
+    <tr>
+      <td><code>ghpm profile check</code> / <code>ghpm profile resume</code></td>
+      <td>Reload a current profile or resume the last profile application</td>
+    </tr>
+    <tr>
+      <td><code>ghpm profile saved</code></td>
+      <td>Open saved profile references</td>
+    </tr>
+    <tr>
+      <td><code>ghpm watch on/off</code></td>
+      <td>Toggle update notifications</td>
+    </tr>
+    <tr>
+      <td><code>ghpm remove owner/repo</code></td>
+      <td>Untrack a source without uninstalling</td>
+    </tr>
+    <tr>
+      <td><code>ghpm self</code></td>
+      <td>Update this manager</td>
+    </tr>
+  </tbody>
+</table>
+
+For all commands, options and recovery steps, see the [usage guide](docs/usage.md#commands).
+
+---
+
+<h2 align="center">Installation</h2>
 
 **Requirements:** Windows 10/11 and Flow Launcher **2.1.0 or newer**. The offline settings restoration helper supports Windows x64 and Arm64.
 
@@ -57,7 +206,9 @@ pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/relea
 
 Already installed? Run `ghpm self` or use **Check and update manager** in its settings. Restart Flow Launcher when prompted.
 
-## Getting started
+---
+
+<h2 align="center">Getting started</h2>
 
 Open the manager with:
 
@@ -88,7 +239,9 @@ Public repositories work without signing in. For private plugin releases or conf
 
 Grant **Contents: Read** for the relevant repositories. Write access is not required. The token is stored locally using Windows DPAPI encryption and is never included in exported profiles.
 
-## Portable profiles
+---
+
+<h2 align="center">Portable profiles</h2>
 
 Move your plugin setup to another device, or keep a reusable configuration profile in GitHub.
 
@@ -153,43 +306,23 @@ Missing referenced icons are reported in export review and import settings inspe
 
 See the [profile guide](docs/profiles.md) for supported formats, size limits, device inheritance, compatibility checks and offline recovery.
 
-## Commands
+---
 
-| Command | Action |
-| --- | --- |
-| `ghpm` / `ghpm gui` | Open the command menu or visual manager |
-| `ghpm installed` / `ghpm forks` | Browse installed plugins and detected forks |
-| `ghpm untracked` / `ghpm import all` | Discover and import existing sources |
-| `ghpm add owner/repo` | Track a repository |
-| `ghpm list [search]` | Browse tracked sources |
-| `ghpm source owner/repo` | Inspect releases and choose a package |
-| `ghpm install owner/repo` / `ghpm update owner/repo` | Track if needed, check releases and choose a ZIP |
-| `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build |
-| `ghpm updates` / `ghpm check` | Use cached releases or conditionally revalidate |
-| `ghpm update all` | Prepare eligible batch updates |
-| `ghpm version owner/repo TAG` | Pin a release tag; use `latest` to clear |
-| `ghpm replace owner/repo` | Explicitly replace with an equal/older fork |
-| `ghpm rollback owner/repo` | Restore the previous saved package |
-| `ghpm export` / `ghpm profile` | Export or restore a portable setup |
-| `ghpm profile check` / `ghpm profile resume` | Reload a current profile or resume the last profile application |
-| `ghpm profile saved` | Open saved profile references |
-| `ghpm watch on/off` | Toggle update notifications |
-| `ghpm remove owner/repo` | Untrack a source without uninstalling |
-| `ghpm self` | Update this manager |
+<h2 align="center">Safety and limitations</h2>
 
-For all commands, options and recovery steps, see the [usage guide](docs/usage.md#commands).
+- Packages are checked for matching plugin IDs, manifest versions, safe archive paths and published SHA-256 digests when available. These checks do not establish trust in plugin code; install only from sources you trust.
+- Installations and updates use recovery journals and package backups to handle failures. Backups are not full system snapshots.
+- Inventory shows the last known verification status; package operations recheck hashes and payloads.
+- Updates, downgrades and plugin removals require explicit approval. Profiles never automatically remove missing plugins.
+- Native Store updates may replace managed forks; avoid conflicting Store updates.
+- Only eligible settings and approved icons are portable. Credentials, history, caches and binaries are excluded, but secret detection is not exhaustive. Review files and imported commands before sharing or applying profiles.
+- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot replace or downgrade itself this way. Keep Flow Launcher closed until offline settings restoration completes.
 
-## Safety and limitations
+See [security and limitations](docs/usage.md#security-and-limitations), [recovery](docs/usage.md#forks-and-recovery) and [portable profiles](docs/profiles.md) for details.
 
-- Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. Verification of installed release files rejects unexpected payloads; only bounded, non-binary UTF-8 diagnostic logs directly under `logs/` may be excluded. These checks do not prove that plugin code is trustworthy.
-- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks staged files and retains all installation, update, replacement and rollback journals until the desired package is loaded and any conflicting original directory is gone after restart. Choosing original recovery persists that direction before installing the backup. New package backups omit narrowly identified runtime diagnostic logs, not known release members or manifest-declared executable/icon files.
-- Inventory browsing displays the last known verification status. Background label checks and explicit source reviews recheck packages against the saved ZIP and can reuse recent display evidence (up to 30 seconds, with a working filesystem watcher and unchanged file stamps). Post-restart reconciliation, installation and update operations verify archive hashes and required payload bytes off the interface thread; canonical recovery archives are not recompressed. Flow's existing native description bindings may still need reopening.
-- The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
-- GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
-- Only eligible JSON settings and approved raster icons are portable. Credentials, history, caches, other binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.
-- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot downgrade or replace itself this way. Offline settings restore requires Flow Launcher to be closed; the helper reserves Flow's per-user startup mutex and checks for external changes before and after each write. Flow reads its initial settings before acquiring that mutex, so do not start it during restore.
+---
 
-## Documentation
+<h2 align="center">Documentation</h2>
 
 - [Usage and commands](docs/usage.md)
 - [Portable profiles and settings migration](docs/profiles.md)
@@ -199,7 +332,9 @@ For all commands, options and recovery steps, see the [usage guide](docs/usage.m
 - [Build from source](docs/development.md)
 - [Changelog](CHANGELOG.md) · [Releases](https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/releases)
 
-## License
+---
+
+<h2 align="center">License</h2>
 
 This project is licensed under the [MIT License](LICENSE).
 
