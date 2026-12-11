@@ -15,10 +15,10 @@
   </p>
   <p>
     <a href="#features">Features</a> ·
+    <a href="#commands">Commands</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#getting-started">Getting started</a> ·
     <a href="#portable-profiles">Portable profiles</a> ·
-    <a href="#commands">Commands</a> ·
     <a href="#documentation">Documentation</a>
   </p>
 </div>
@@ -53,6 +53,32 @@ pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/relea
 | **Backups and recovery** | Back up installed packages before updates, explicitly replace equal/older fork versions, roll back and resume interrupted operations. |
 | **Private repositories** | Authenticate with a personal access token encrypted for your Windows account. |
 | **Self-update** | Update the manager directly from Flow Launcher using `ghpm self`. |
+
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `ghpm` / `ghpm gui` | Open the command menu or visual manager |
+| `ghpm installed` / `ghpm forks` | Browse installed plugins and detected forks |
+| `ghpm untracked` / `ghpm import all` | Discover and import existing sources |
+| `ghpm add owner/repo` | Track a repository |
+| `ghpm list [search]` | Browse tracked sources |
+| `ghpm source owner/repo` | Inspect releases and choose a package |
+| `ghpm install owner/repo` / `ghpm update owner/repo` | Track if needed, check releases and choose a ZIP |
+| `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build |
+| `ghpm updates` / `ghpm check` | Use cached releases or conditionally revalidate |
+| `ghpm update all` | Prepare eligible batch updates |
+| `ghpm version owner/repo TAG` | Pin a release tag; use `latest` to clear |
+| `ghpm replace owner/repo` | Explicitly replace with an equal/older fork |
+| `ghpm rollback owner/repo` | Restore the previous saved package |
+| `ghpm export` / `ghpm profile` | Export or restore a portable setup |
+| `ghpm profile check` / `ghpm profile resume` | Reload a current profile or resume the last profile application |
+| `ghpm profile saved` | Open saved profile references |
+| `ghpm watch on/off` | Toggle update notifications |
+| `ghpm remove owner/repo` | Untrack a source without uninstalling |
+| `ghpm self` | Update this manager |
+
+For all commands, options and recovery steps, see the [usage guide](docs/usage.md#commands).
 
 ## Installation
 
@@ -166,41 +192,17 @@ Missing referenced icons are reported in export review and import settings inspe
 
 See the [profile guide](docs/profiles.md) for supported formats, size limits, device inheritance, compatibility checks and offline recovery.
 
-## Commands
-
-| Command | Action |
-| --- | --- |
-| `ghpm` / `ghpm gui` | Open the command menu or visual manager |
-| `ghpm installed` / `ghpm forks` | Browse installed plugins and detected forks |
-| `ghpm untracked` / `ghpm import all` | Discover and import existing sources |
-| `ghpm add owner/repo` | Track a repository |
-| `ghpm list [search]` | Browse tracked sources |
-| `ghpm source owner/repo` | Inspect releases and choose a package |
-| `ghpm install owner/repo` / `ghpm update owner/repo` | Track if needed, check releases and choose a ZIP |
-| `ghpm bind owner/repo` / `ghpm adopt owner/repo` | Link or accept an installed build |
-| `ghpm updates` / `ghpm check` | Use cached releases or conditionally revalidate |
-| `ghpm update all` | Prepare eligible batch updates |
-| `ghpm version owner/repo TAG` | Pin a release tag; use `latest` to clear |
-| `ghpm replace owner/repo` | Explicitly replace with an equal/older fork |
-| `ghpm rollback owner/repo` | Restore the previous saved package |
-| `ghpm export` / `ghpm profile` | Export or restore a portable setup |
-| `ghpm profile check` / `ghpm profile resume` | Reload a current profile or resume the last profile application |
-| `ghpm profile saved` | Open saved profile references |
-| `ghpm watch on/off` | Toggle update notifications |
-| `ghpm remove owner/repo` | Untrack a source without uninstalling |
-| `ghpm self` | Update this manager |
-
-For all commands, options and recovery steps, see the [usage guide](docs/usage.md#commands).
-
 ## Safety and limitations
 
-- Packages are checked for matching plugin IDs, manifest versions, safe archive paths and available SHA-256 digests before installation. Verification of installed release files rejects unexpected payloads; only bounded, non-binary UTF-8 diagnostic logs directly under `logs/` may be excluded. These checks do not prove that plugin code is trustworthy.
-- GitHub and native Store installations and updates initiated by the manager are journaled before calling Flow. Clean failures restore the prior state; partial failures retain validated archives for guarded recovery. The manager checks staged files and retains all installation, update, replacement and rollback journals until the desired package is loaded and any conflicting original directory is gone after restart. Choosing original recovery persists that direction before installing the backup. New package backups omit narrowly identified runtime diagnostic logs, not known release members or manifest-declared executable/icon files.
-- Inventory browsing displays the last known verification status. Background label checks and explicit source reviews recheck packages against the saved ZIP and can reuse recent display evidence (up to 30 seconds, with a working filesystem watcher and unchanged file stamps). Post-restart reconciliation, installation and update operations verify archive hashes and required payload bytes off the interface thread; canonical recovery archives are not recompressed. Flow's existing native description bindings may still need reopening.
-- The manager never automatically installs updates, removes plugins missing from profiles, or silently downgrades plugins.
-- GitHub bindings do not override the native Store's update policy. Avoid Store updates that would replace a managed fork.
-- Only eligible JSON settings and approved raster icons are portable. Credentials, history, caches, other binaries and manager internals are excluded; automated secret detection is not exhaustive. Review configuration files, device paths and imported commands before sharing or applying a profile.
-- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot downgrade or replace itself this way. Offline settings restore requires Flow Launcher to be closed; the helper reserves Flow's per-user startup mutex and checks for external changes before and after each write. Flow reads its initial settings before acquiring that mutex, so do not start it during restore.
+- Packages are checked for matching plugin IDs, manifest versions, safe archive paths and published SHA-256 digests when available. These checks do not establish trust in plugin code; install only from sources you trust.
+- Installations and updates use recovery journals and package backups to handle failures. Backups are not full system snapshots.
+- Inventory shows the last known verification status; package operations recheck hashes and payloads.
+- Updates, downgrades and plugin removals require explicit approval. Profiles never automatically remove missing plugins.
+- Native Store updates may replace managed forks; avoid conflicting Store updates.
+- Only eligible settings and approved icons are portable. Credentials, history, caches and binaries are excluded, but secret detection is not exhaustive. Review files and imported commands before sharing or applying profiles.
+- Some operations require a restart. Equal/older fork replacement and rollback require two restarts; the running manager cannot replace or downgrade itself this way. Keep Flow Launcher closed until offline settings restoration completes.
+
+See [security and limitations](docs/usage.md#security-and-limitations), [recovery](docs/usage.md#forks-and-recovery) and [portable profiles](docs/profiles.md) for details.
 
 ## Documentation
 
