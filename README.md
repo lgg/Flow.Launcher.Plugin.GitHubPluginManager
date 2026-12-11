@@ -43,8 +43,8 @@ pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/relea
 <table width="100%">
   <thead>
     <tr>
-      <th width="28%">Feature</th>
-      <th width="72%">What you can do</th>
+      <th width="300">Feature</th>
+      <th width="740">What you can do</th>
     </tr>
   </thead>
   <tbody>
@@ -102,8 +102,8 @@ pm install https://github.com/lgg/Flow.Launcher.Plugin.GitHubPluginManager/relea
 <table width="100%">
   <thead>
     <tr>
-      <th width="47%">Command</th>
-      <th width="53%">Action</th>
+      <th width="480">Command</th>
+      <th width="560">Action</th>
     </tr>
   </thead>
   <tbody>
